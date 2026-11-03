@@ -199,6 +199,12 @@ function renderReportDetails(report) {
     `;
   }
 
+  const prepBannerEl = document.getElementById('p-yearly-prep-summary');
+  if (prepBannerEl && typeof API !== 'undefined' && typeof API.getTeacherYearlyPrepHoursSummary === 'function') {
+    const prepSummary = API.getTeacherYearlyPrepHoursSummary(report.teacherId, report.year, report.month, report);
+    prepBannerEl.innerHTML = API.renderYearlyPrepHoursBannerHtml(prepSummary);
+  }
+
   // Render Table Days
   const tbody = document.getElementById('p-report-tbody');
   if (tbody) {
@@ -224,6 +230,11 @@ function renderReportDetails(report) {
         dayTags += `<span class="field-day-tag">יום שדה</span>`;
       }
 
+      const hasTwoOt = Boolean(day.overtimeReason1 && day.overtimeReason2);
+      const otDisplay = day.overtimeHours
+        ? (hasTwoOt ? `<strong>${day.overtimeHours}</strong> <small class="text-muted">(${day.overtimeHours1 || 0}+${day.overtimeHours2 || 0})</small>` : `<strong>${day.overtimeHours}</strong>`)
+        : '-';
+
       tr.innerHTML = `
         <td style="text-align:center; font-weight:700;">${day.dayOfMonth || dayNum}</td>
         <td>
@@ -233,7 +244,7 @@ function renderReportDetails(report) {
         <td style="text-align:center;" class="cell-readonly">${day.fixedHours || 0}</td>
         <td style="text-align:center;">${day.absenceHours ? `<strong>${day.absenceHours}</strong>` : '-'}</td>
         <td>${day.absenceReason || '-'}</td>
-        <td style="text-align:center;">${day.overtimeHours ? `<strong>${day.overtimeHours}</strong>` : '-'}</td>
+        <td style="text-align:center;">${otDisplay}</td>
         <td>${day.overtimeReason || '-'}</td>
         <td>${day.gradeClass || '-'}</td>
         <td>${day.description || '-'}</td>
@@ -249,6 +260,7 @@ function renderReportDetails(report) {
   if (otEl) otEl.textContent = report.totalOvertimeHours || 0;
 
   // Attachments
+  window.currentReport = report;
   const attList = document.getElementById('p-attachments-list');
   if (attList) {
     attList.innerHTML = '';
@@ -257,19 +269,20 @@ function renderReportDetails(report) {
     if (attachments.length === 0) {
       attList.innerHTML = `<span class="text-muted">לא צורפו נספחים לדוח זה</span>`;
     } else {
-      attachments.forEach(att => {
+      attachments.forEach((att, idx) => {
         const item = document.createElement('div');
         item.className = 'attachment-item';
+        const safeReportId = String(report.id || '').replace(/'/g, "\\'");
         item.innerHTML = `
           <div class="attachment-info">
             <span class="attachment-icon">📎</span>
             <div>
               <div class="attachment-name">${att.name || att.original_filename || 'נספח'}</div>
-              <div class="attachment-size">${att.size || ''} • הועלה ב-${att.uploadDate || att.uploaded_at || ''}</div>
+              <div class="attachment-size">${att.size || ''}${att.uploadDate || att.uploaded_at ? ` • הועלה ב-${att.uploadDate || att.uploaded_at}` : ''}</div>
             </div>
           </div>
-          <button type="button" class="btn btn-secondary btn-sm" onclick="showToast('הקובץ ${att.name || ''} נפתח לתצוגה', 'info')">
-            פתח נספח
+          <button type="button" class="btn btn-secondary btn-sm" onclick="openReportAttachment('${safeReportId}', ${idx})">
+            👁️ פתח נספח
           </button>
         `;
         attList.appendChild(item);
@@ -281,17 +294,22 @@ function renderReportDetails(report) {
   const actionBar = document.getElementById('p-action-bar');
   const approvedBanner = document.getElementById('p-approved-banner');
 
-  if (report.status === 'pending_principal') {
+  const isPrincipalApproved = Boolean(report.principalApprovedAt || report.principalSignedAt);
+  const canPrincipalAct = report.status === 'pending_principal' || (!isPrincipalApproved && (report.status === 'pending_supervisor' || report.status === 'supervisor_edited' || report.status === 'pending_admin'));
+
+  if (canPrincipalAct) {
     if (actionBar) actionBar.style.display = 'flex';
     if (approvedBanner) approvedBanner.style.display = 'none';
-  } else if (report.status === 'pending_supervisor' || report.status === 'supervisor_edited' || report.status === 'approved_paid') {
+  } else if (isPrincipalApproved || report.status === 'pending_supervisor' || report.status === 'supervisor_edited' || report.status === 'pending_admin' || report.status === 'approved_paid') {
     if (actionBar) actionBar.style.display = 'none';
     if (approvedBanner) {
       approvedBanner.style.display = 'block';
       const stampDetails = document.getElementById('p-stamp-details');
-      const approvedDate = report.principalApprovedAt || report.principalSignedAt || new Date();
+      const approvedDate = report.principalApprovedAt || report.principalSignedAt || report.supervisorApprovedAt || new Date();
       if (stampDetails) {
-        stampDetails.textContent = `אושר ע"י ${pName} בתאריך ${typeof formatDateTime === 'function' ? formatDateTime(approvedDate) : approvedDate}`;
+        stampDetails.textContent = isPrincipalApproved
+          ? `אושר ע"י ${pName} בתאריך ${typeof formatDateTime === 'function' ? formatDateTime(approvedDate) : approvedDate}`
+          : `אושר ע"י מנחה מחוזי בתאריך ${typeof formatDateTime === 'function' ? formatDateTime(approvedDate) : approvedDate}`;
       }
       const stampImgBox = document.getElementById('p-stamp-img-box');
       if (stampImgBox) {

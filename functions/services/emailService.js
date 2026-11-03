@@ -11,6 +11,65 @@ const transporter = nodemailer.createTransport({
   }
 });
 
+function sanitizeEmailAddress(email) {
+  if (!email || typeof email !== 'string') return '';
+  return email
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    .replace(/[\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]/g, '')
+    .replace(/\s+/g, '')
+    .trim();
+}
+
+function isPlaceholderEmail(email) {
+  const clean = sanitizeEmailAddress(email).toLowerCase();
+  if (!clean || !clean.includes('@')) return true;
+  const placeholders = new Set([
+    'principal@school.gov.il',
+    'principal@rabin-kfs.org.il',
+    'principal.test@school.org.il',
+    'teacher@school.org.il'
+  ]);
+  return placeholders.has(clean);
+}
+
+function pickValidPrincipalEmail(...candidates) {
+  // 1. Prefer first non-placeholder, non-system real email
+  for (const cand of candidates) {
+    const clean = sanitizeEmailAddress(cand);
+    if (clean && clean.includes('@') && !isPlaceholderEmail(clean) && clean.toLowerCase() !== 'shalah.system.reports@gmail.com') {
+      return clean;
+    }
+  }
+  // 2. Next allow shalah.system.reports@gmail.com if explicitly configured
+  for (const cand of candidates) {
+    const clean = sanitizeEmailAddress(cand);
+    if (clean && clean.includes('@') && !isPlaceholderEmail(clean)) {
+      return clean;
+    }
+  }
+  return 'shalah.system.reports@gmail.com';
+}
+
+/**
+ * Send rich HTML + plain-text Principal Email directly via Nodemailer SMTP
+ */
+async function sendPrincipalCustomEmail({ to, subject, text, html }) {
+  const cleanTo = sanitizeEmailAddress(to);
+  if (!cleanTo || !cleanTo.includes('@')) {
+    throw new Error('כתובת דוא"ל מנהל/ת לא תקינה');
+  }
+
+  const info = await transporter.sendMail({
+    from: `"מערכת דיווח שעות של\\"ח" <${GMAIL_USER}>`,
+    to: cleanTo,
+    subject,
+    text: text || '',
+    html: html || ''
+  });
+
+  return info;
+}
+
 /**
  * Send official Principal Review & Approval Email
  */
@@ -26,7 +85,8 @@ async function sendPrincipalApprovalEmail({
   totalOvertime,
   reviewUrl
 }) {
-  if (!to || !to.includes('@')) {
+  const cleanTo = sanitizeEmailAddress(to);
+  if (!cleanTo || !cleanTo.includes('@')) {
     throw new Error('כתובת דוא"ל מנהל/ת לא תקינה');
   }
 
@@ -58,7 +118,7 @@ async function sendPrincipalApprovalEmail({
             שלום <strong>${pName}</strong>,
           </p>
           <p style="font-size: 15px; line-height: 1.6; color: #212529;">
-            מצורף לעיונך ולאישורך דוח שעות פעילות חודשי בשל"ח עבור חודש <strong>${mName} ${y}</strong> של המורה <strong>${tName}</strong>${tId ? ` (ת.ז. ${tId})` : ''}.
+            מצורף לעיונך ולאישורך דוח שעות פעילות חודשי בשל"ח עבור חודש <strong>${mName} ${y}</strong> של המורה <strong>${tName}</strong>${tId ? ` (שם משתמש: ${tId})` : ''}.
           </p>
 
           <!-- Details Card -->
@@ -111,8 +171,8 @@ async function sendPrincipalApprovalEmail({
   `;
 
   const info = await transporter.sendMail({
-    from: '"מערכת דיווח שעות של\\"ח" <shalah.system.reports@gmail.com>',
-    to,
+    from: `"מערכת דיווח שעות של\\"ח" <${GMAIL_USER}>`,
+    to: cleanTo,
     subject,
     html: htmlContent
   });
@@ -122,5 +182,9 @@ async function sendPrincipalApprovalEmail({
 
 module.exports = {
   sendPrincipalApprovalEmail,
+  sendPrincipalCustomEmail,
+  sanitizeEmailAddress,
+  isPlaceholderEmail,
+  pickValidPrincipalEmail,
   transporter
 };

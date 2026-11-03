@@ -7,8 +7,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=1791755000000">
-  <link rel="stylesheet" href="css/components.css?v=1791755000000">
+  <link rel="stylesheet" href="css/style.css?v=1794500000000">
+  <link rel="stylesheet" href="css/components.css?v=1794500000000">
   <style>
     .teacher-profile-bar {
       background: linear-gradient(135deg, #0c3058 0%, #0056b3 100%);
@@ -119,13 +119,16 @@
       <div class="banner-alert-content">
         <div class="banner-alert-title">חלון הדיווח והגשת הדוחות:</div>
         <div>
-          מילוי דוח שעות לכל חודש נפתח אוטומטית ב-5 לאותו חודש. כל החודשים הפעילים והקודמים פתוחים למילוי ולהגשה. בלחיצה על הגשה, קישור אישור ישיר יישלח אוטומטית למייל המנהל/ת.
+          מילוי דוח שעות לכל חודש נפתח אוטומטית ב-5 לאותו חודש. כל החודשים הפעילים והקודמים פתוחים למילוי ולהגשה. עם אישור והגשת הדוח יופק קישור ישיר שניתן לשלוח למנהל/ת לצורך אישור הדוח.
         </div>
       </div>
     </div>
 
     <!-- Active In-App Status & Supervisor Feedback (If returned or supervisor edited) -->
     <div id="teacher-feedback-container"></div>
+
+    <!-- Cumulative School-Year Preparation Hours Banner -->
+    <div id="dashboard-yearly-prep-summary" class="mb-3"></div>
 
     <!-- Month Selector & Report Actions Header -->
     <div class="card mb-3">
@@ -144,7 +147,7 @@
           <button type="button" id="btn-delete-selected-month-draft" class="btn btn-outline-danger" style="display:none;" title="מחיקת טיוטת דוח לחודש זה">
             <span>🗑️ מחיקת טיוטה</span>
           </button>
-          <button type="button" id="btn-share-principal-link" class="btn btn-outline-primary" style="display:none;" title="העתקת קישור למנהל/ת לאישור הדוח כגיבוי">
+          <button type="button" id="btn-share-principal-link" class="btn btn-outline-primary" style="display:none;" title="העתקת ושליחת קישור למנהל/ת לאישור הדוח">
             <span>🔗 קישור לחתימת מנהל/ת</span>
           </button>
           <button type="button" id="btn-open-report-form" class="btn btn-primary btn-lg">
@@ -237,6 +240,9 @@
       </div>
 
       <div class="modal-body">
+        <!-- Cumulative School-Year Preparation Hours Summary at Top of Report -->
+        <div id="modal-yearly-prep-summary" class="mb-2"></div>
+
         <!-- Banner in modal if report was returned with supervisor remarks -->
         <div id="modal-remarks-banner" style="display:none;"></div>
 
@@ -252,8 +258,8 @@
                 </th>
                 <th style="width: 80px; text-align: center;">שעות היעדרות</th>
                 <th style="width: 125px; text-align: center;">סיבת היעדרות</th>
-                <th style="width: 80px; text-align: center;">שעות נוספות</th>
-                <th style="width: 135px; text-align: center;">סיבת שעות נוספות</th>
+                <th style="width: 85px; text-align: center;">שעות נוספות</th>
+                <th style="width: 150px; text-align: center;">סיבת שעות נוספות<br><small class="text-muted">(עד 2 סיבות)</small></th>
                 <th style="width: 95px; text-align: center;">שכבה / כיתה</th>
                 <th style="min-width: 160px; text-align: right;">פירוט הפעילות</th>
               </tr>
@@ -363,7 +369,7 @@
   </div>
 
   <!-- ==========================================================================
-       PRINCIPAL REVIEW LINK MODAL (BACKUP DISPATCH)
+       PRINCIPAL REVIEW LINK MODAL
        ========================================================================== -->
   <div class="modal-backdrop" id="modal-principal-email-dispatch">
     <div class="modal-container modal-md" style="max-width: 620px;">
@@ -371,8 +377,8 @@
         <div class="flex items-center gap-sm">
           <span style="font-size: 1.6rem;">🎉</span>
           <div>
-            <h3 class="modal-title" style="color: #ffffff; margin: 0; font-size: 1.15rem;">הדוח הוגש בהצלחה למנהל/ת!</h3>
-            <span style="font-size: 0.8125rem; color: #bfdbfe;">קישור ישיר לצפייה וחתימה כגיבוי</span>
+            <h3 class="modal-title" style="color: #ffffff; margin: 0; font-size: 1.15rem;">הדוח אושר והוגש! קישור לאישור מנהל/ת</h3>
+            <span style="font-size: 0.8125rem; color: #bfdbfe;">קישור ישיר לשליחה למנהל/ת לצורך צפייה ואישור הדוח</span>
           </div>
         </div>
         <button type="button" class="modal-close-btn" style="color: #ffffff;" onclick="closeModal('modal-principal-email-dispatch')">&times;</button>
@@ -380,18 +386,18 @@
 
       <div class="modal-body" style="padding: 24px;">
         <div class="alert alert-success" style="display: flex; gap: 12px; align-items: flex-start; margin-bottom: 20px;">
-          <span style="font-size: 1.4rem; line-height: 1;">✉️</span>
+          <span style="font-size: 1.4rem; line-height: 1;">🔗</span>
           <div>
-            <strong style="display: block; margin-bottom: 4px;">הדוח ננעל והוגש בהצלחה!</strong>
+            <strong style="display: block; margin-bottom: 4px;">הדוח ננעל והופק קישור לאישור המנהל/ת!</strong>
             <span id="dispatch-modal-email-notice" style="font-size: 0.875rem;">
-              נשלחה הודעת דוא"ל עם קישור ישיר לאישור וחתימה אל תיבת המנהל/ת.
+              הופק קישור ייחודי לאישור הדוח. אנא העתק את הקישור ושלח אותו למנהל/ת בית הספר לצורך צפייה וחתימה.
             </span>
           </div>
         </div>
 
         <div style="margin-bottom: 20px;">
           <label class="form-label" for="dispatch-review-url-input" style="font-weight: 600; display: flex; align-items: center; justify-content: space-between;">
-            <span>🔗 קישור ישיר לעמוד אישור וחתימת המנהל/ת (גיבוי):</span>
+            <span>🔗 קישור ישיר לעמוד אישור וחתימת המנהל/ת:</span>
             <span style="font-size: 0.75rem; color: var(--on-surface-variant); font-weight: normal;">ללא צורך בסיסמה</span>
           </label>
           <div style="display: flex; gap: 8px; margin-top: 6px;">
@@ -403,7 +409,7 @@
             </button>
           </div>
           <p style="font-size: 0.8125rem; color: var(--on-surface-variant); margin: 8px 0 0 0;">
-            💡 במידת הצורך, ניתן להעתיק קישור זה ולשלוח אותו ישירות למנהל/ת (בוואטסאפ, בהודעה או במייל אישי).
+            💡 העתק קישור זה ושלח אותו ישירות למנהל/ת בית הספר (בוואטסאפ, בהודעה או במייל) לצורך אישור הדוח.
           </p>
         </div>
 
@@ -438,8 +444,8 @@
   <!-- Universal Footer Mount -->
   <div id="gov-footer-mount"></div>
 
-  <script src="js/api.js?v=1792100000000"></script>
-  <script src="js/auth.js?v=1792100000000"></script>
-  <script src="js/teacher.js?v=1792100000000"></script>
+  <script src="js/api.js?v=1794500000000"></script>
+  <script src="js/auth.js?v=1794500000000"></script>
+  <script src="js/teacher.js?v=1794500000000"></script>
 </body>
 </html>

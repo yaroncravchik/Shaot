@@ -249,10 +249,25 @@ router.post('/reports/:id/approve', (req, res) => {
     const { id } = req.params;
     const { supervisor_user_id, supervisor_name, notes } = req.body || {};
 
-    const report = db.prepare('SELECT * FROM reports WHERE id = ?').get(id);
+    const report = db.prepare(`
+      SELECT r.*, u.district as teacher_district
+      FROM reports r
+      LEFT JOIN users u ON r.user_id = u.id
+      WHERE r.id = ?
+    `).get(id);
     if (!report) {
       return res.status(404).json({ success: false, error: 'דוח לא נמצא.' });
     }
+
+    const targetDistrict = String(report.teacher_district || 'מרכז').trim().replace(/^מחוז\s+/, '') || 'מרכז';
+    const districtAdmin = db.prepare(`
+      SELECT id, full_name FROM users
+      WHERE role = 'admin' AND (district = ? OR district = ?)
+      LIMIT 1
+    `).get(targetDistrict, `מחוז ${targetDistrict}`);
+    const adminLabel = districtAdmin && districtAdmin.full_name
+      ? `ממונה מחוז ${targetDistrict} (${districtAdmin.full_name})`
+      : `ממונה מחוז ${targetDistrict}`;
 
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
@@ -273,13 +288,15 @@ router.post('/reports/:id/approve', (req, res) => {
       id,
       supervisor_user_id || null,
       supervisor_name || 'מנחה מחוזי',
-      `אישור מנחה מחוזי והעברה לבדיקת ממונה מחוז מרכז${notes ? ': ' + notes : ''}`,
+      `אישור מנחה מחוזי והעברה לבדיקת ${adminLabel}${notes ? ': ' + notes : ''}`,
       now
     );
 
     return res.json({
       success: true,
-      message: 'הדוח אושר בהצלחה והועבר לבדיקת ממונה מחוז מרכז.'
+      district: targetDistrict,
+      assignedAdmin: districtAdmin ? { id: districtAdmin.id, full_name: districtAdmin.full_name } : null,
+      message: `הדוח אושר בהצלחה והועבר לבדיקת ${adminLabel}.`
     });
   } catch (err) {
     console.error('Supervisor approve error:', err);

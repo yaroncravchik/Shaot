@@ -350,7 +350,7 @@ const REPORT_STATUSES = {
  pending_supervisor: { label: 'ממתין לבדיקת מנחה', badgeClass: 'badge-pending-supervisor' },
  supervisor_edited: { label: 'עודכן ע"י מנחה (ממתין לממונה)', badgeClass: 'badge-supervisor-edited' },
  returned: { label: 'הוחזר לתיקון המורה', badgeClass: 'badge-returned' },
- pending_admin: { label: 'ממתין לאישור ממונה (רונן)', badgeClass: 'badge-pending-supervisor' },
+ pending_admin: { label: 'ממתין לאישור ממונה', badgeClass: 'badge-pending-supervisor' },
  approved_paid: { label: 'אושר לתשלום (חתום דיגיטלית)', badgeClass: 'badge-approved' }
 };
 
@@ -546,7 +546,8 @@ function getInitialSeedUsers() {
     },
     {
       id: 'דודו',
-      id_number: '0547500384',
+      username: 'דודו',
+      id_number: 'דודו',
       phone: '0547500384',
       password: '1234',
       name: 'דודו זינגר',
@@ -809,19 +810,33 @@ function generateSampleDaysData(year, month, weeklySchedule = {}, fieldDays = []
 // 3. Database Initializer & Local Storage Wrapper
 // ==========================================================================
 const ABSENCE_REASONS = ['מחלה', 'מילואים', 'השתלמות', 'חופשה', 'אישי', 'אחר'];
-const OVERTIME_REASONS = ['יום שדה', 'יום שדה ארוך', 'גיחה', 'מסע', 'מש"צים', 'אחר'];
+const OVERTIME_REASONS = ['יום שדה', 'יום שדה ארוך', 'גיחה', 'מסע', 'מש"צים', 'הכנה לסוכות', 'הכנה לחנוכה', 'הכנה לפסח', 'הכנה לקיץ', 'אחר'];
 const VALID_OVERTIME_REASONS = OVERTIME_REASONS;
 
-function normalizeOvertimeReason(reason) {
+function normalizeSingleOvertimeReason(reason) {
   if (!reason || typeof reason !== 'string' || !reason.trim()) return '';
   const r = reason.trim();
   if (VALID_OVERTIME_REASONS.includes(r)) return r;
+  if (r.includes('סוכות')) return 'הכנה לסוכות';
+  if (r.includes('חנוכה')) return 'הכנה לחנוכה';
+  if (r.includes('פסח')) return 'הכנה לפסח';
+  if (r.includes('קיץ')) return 'הכנה לקיץ';
   if (r.includes('ארוך')) return 'יום שדה ארוך';
   if (r.includes('שדה') || r.includes('סיור')) return 'יום שדה';
   if (r.includes('גיחה')) return 'גיחה';
   if (r.includes('מסע')) return 'מסע';
   if (r.includes('מש"צ') || r.includes('משצים') || r.includes('מש"צים')) return 'מש"צים';
   return 'אחר';
+}
+
+function normalizeOvertimeReason(reason) {
+  if (!reason || typeof reason !== 'string' || !reason.trim()) return '';
+  const r = reason.trim();
+  if (r.includes(' + ') || r.includes(',')) {
+    const parts = r.split(/\s*\+\s*|\s*,\s*/).map(p => normalizeSingleOvertimeReason(p)).filter(Boolean);
+    return parts.slice(0, 2).join(' + ');
+  }
+  return normalizeSingleOvertimeReason(r);
 }
 
 function initStorage() {
@@ -910,9 +925,12 @@ function initStorage() {
       existing.forEach(rep => {
         if (rep && Array.isArray(rep.daysData)) {
           rep.daysData.forEach(d => {
-            if (d && d.overtimeReason && !VALID_OVERTIME_REASONS.includes(d.overtimeReason.trim())) {
-              d.overtimeReason = normalizeOvertimeReason(d.overtimeReason);
-              updated = true;
+            if (d && d.overtimeReason) {
+              const norm = normalizeOvertimeReason(d.overtimeReason);
+              if (norm !== d.overtimeReason.trim()) {
+                d.overtimeReason = norm;
+                updated = true;
+              }
             }
           });
         }
@@ -946,7 +964,36 @@ const API = {
   },
 
  // Users & Auth
- async syncUsersWithFirestore() {
+  isPlaceholderPrincipalEmail(email) {
+    if (!email || typeof email !== 'string') return true;
+    const clean = email.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\s]/g, '').toLowerCase();
+    if (!clean || !clean.includes('@')) return true;
+    return [
+      'principal@school.gov.il',
+      'principal@rabin-kfs.org.il',
+      'principal.test@school.org.il',
+      'teacher@school.org.il'
+    ].includes(clean);
+  },
+
+  pickValidPrincipalEmail(...candidates) {
+    const cleanEmail = (e) => String(e || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\s]/g, '').trim();
+    for (const cand of candidates) {
+      const c = cleanEmail(cand);
+      if (c && c.includes('@') && !this.isPlaceholderPrincipalEmail(c) && c.toLowerCase() !== 'shalah.system.reports@gmail.com') {
+        return c;
+      }
+    }
+    for (const cand of candidates) {
+      const c = cleanEmail(cand);
+      if (c && c.includes('@') && !this.isPlaceholderPrincipalEmail(c)) {
+        return c;
+      }
+    }
+    return 'shalah.system.reports@gmail.com';
+  },
+
+  async syncUsersWithFirestore() {
     if (typeof fetch === 'undefined') return this.getUsers();
     try {
       const res = await fetch('/api/users');
@@ -954,37 +1001,56 @@ const API = {
         const data = await res.json();
         if (data && data.success && Array.isArray(data.users) && data.users.length > 0) {
           const remoteUsers = data.users;
-          const localUsers = this.getUsers();
-
           const strip = (s) => String(s || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '').trim();
-          const remoteIds = new Set(remoteUsers.map(u => strip(u.id || u.username || u.id_number || '')));
-          const unsyncedToRemote = localUsers.filter(u => {
-            const uid = strip(u.id || u.username || u.id_number || '');
-            return uid && !remoteIds.has(uid);
-          });
-
-          if (unsyncedToRemote.length > 0) {
-            console.log(`Uploading ${unsyncedToRemote.length} local users to Cloud Firestore...`);
-            await fetch('/api/users/batch', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ users: unsyncedToRemote })
-            }).catch(e => console.warn('Batch upload to Firestore failed:', e));
-          }
 
           const mergedMap = new Map();
-          for (const u of localUsers) {
-            const key = strip(u && (u.username || u.id || u.id_number));
-            if (key) mergedMap.set(key, { ...u, id: key, username: u.username || key });
-          }
           for (const u of remoteUsers) {
             const key = strip(u && (u.username || u.id || u.id_number));
             if (key) {
-              mergedMap.set(key, { ...(mergedMap.get(key) || {}), ...u, id: key, username: u.username || key });
+              mergedMap.set(key, {
+                ...u,
+                id: key,
+                id_number: key,
+                username: u.username || key,
+                name: u.name || u.full_name || key,
+                full_name: u.full_name || u.name || key,
+                password: u.password || u.phone || ''
+              });
             }
           }
+
+          // Ensure master site_admin account is always available
+          if (!mergedMap.has('admin')) {
+            mergedMap.set('admin', {
+              id: 'admin',
+              id_number: 'admin',
+              username: 'admin',
+              phone: '0500000000',
+              password: 'Yaron111',
+              name: 'מנהל אתר ראשי',
+              full_name: 'מנהל אתר ראשי',
+              role: 'site_admin',
+              email: 'admin.master@shalah.org.il',
+              district: 'ארצי'
+            });
+          }
+
           const mergedUsers = Array.from(mergedMap.values());
           localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(mergedUsers));
+
+          // Also refresh STORAGE_KEYS.CURRENT_USER if logged-in user exists in Firestore
+          try {
+            const curRaw = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
+            if (curRaw) {
+              const cur = JSON.parse(curRaw);
+              const curKey = strip(cur && (cur.username || cur.id || cur.id_number));
+              if (curKey && mergedMap.has(curKey)) {
+                const updatedCur = { ...cur, ...mergedMap.get(curKey) };
+                localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(updatedCur));
+              }
+            }
+          } catch (e) {}
+
           return mergedUsers;
         }
       }
@@ -1020,7 +1086,7 @@ const API = {
             }).catch(e => console.warn('Batch upload reports to Firestore failed:', e));
           }
 
-          // 2. Merge remote reports into local storage (remote Firestore is master)
+          // 2. Merge remote reports into local storage (remote Firestore is master, preserving local attachments if newer)
           const mergedMap = new Map();
           for (const r of localReports) {
             if (r && r.id) mergedMap.set(String(r.id), r);
@@ -1028,7 +1094,18 @@ const API = {
           for (const r of remoteReports) {
             if (r && r.id) {
               const key = String(r.id);
-              mergedMap.set(key, { ...(mergedMap.get(key) || {}), ...r });
+              const existingLocal = mergedMap.get(key) || {};
+              const merged = { ...existingLocal, ...r };
+              if (
+                (!Array.isArray(r.attachments) || r.attachments.length === 0) &&
+                Array.isArray(existingLocal.attachments) &&
+                existingLocal.attachments.length > 0 &&
+                existingLocal.updatedAt &&
+                (!r.updatedAt || new Date(existingLocal.updatedAt).getTime() >= new Date(r.updatedAt).getTime())
+              ) {
+                merged.attachments = existingLocal.attachments;
+              }
+              mergedMap.set(key, merged);
             }
           }
           const mergedReports = Array.from(mergedMap.values()).sort((a, b) => {
@@ -1037,7 +1114,11 @@ const API = {
             return timeB - timeA;
           });
 
-          localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(mergedReports));
+          try {
+            localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(mergedReports));
+          } catch (e) {
+            console.warn('localStorage quota warning on sync:', e);
+          }
           return mergedReports;
         }
       }
@@ -1053,8 +1134,16 @@ const API = {
  },
 
  getUserById(id) {
+ if (!id) return null;
+ const cleanTarget = stripInvisibleChars(String(id));
  const users = this.getUsers();
- return users.find(u => u.id === id) || null;
+ return users.find(u => {
+ if (!u) return false;
+ const uid = stripInvisibleChars(String(u.id || ''));
+ const uname = stripInvisibleChars(String(u.username || ''));
+ const idnum = stripInvisibleChars(String(u.id_number || ''));
+ return uid === cleanTarget || uname === cleanTarget || idnum === cleanTarget;
+ }) || null;
  },
 
  getUserByToken(token) {
@@ -1064,8 +1153,18 @@ const API = {
 
   saveUser(user) {
     const stripBidi = (s) => String(s || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '').trim();
+    if (user && user.principalEmail) {
+      user.principalEmail = stripBidi(user.principalEmail).replace(/\s+/g, '');
+    }
+    if (user && user.email) {
+      user.email = stripBidi(user.email).replace(/\s+/g, '');
+    }
     const users = this.getUsers();
-    const targetId = stripBidi(user.id || user.id_number || '');
+    const targetId = stripBidi(user.username || user.id || user.id_number || '');
+    user.id = targetId;
+    user.username = targetId;
+    user.id_number = targetId;
+
     const idx = users.findIndex(u => stripBidi(u.id) === targetId || (u.id_number && stripBidi(u.id_number) === targetId));
     if (idx >= 0) {
       users[idx] = { ...users[idx], ...user };
@@ -1073,6 +1172,28 @@ const API = {
       users.push(user);
     }
     localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+
+    // Cascade updated principal / school info to active reports for this teacher
+    try {
+      const reports = JSON.parse(localStorage.getItem(STORAGE_KEYS.REPORTS) || '[]');
+      let reportsChanged = false;
+      reports.forEach(r => {
+        if (stripBidi(r.teacherId) === targetId && (r.status === 'draft' || r.status === 'returned' || r.status === 'pending_principal')) {
+          if (user.principalName && user.principalName !== 'מנהל/ת מוסד') r.principalName = user.principalName;
+          if (user.principalEmail && !this.isPlaceholderPrincipalEmail(user.principalEmail)) r.principalEmail = user.principalEmail;
+          if (user.schoolName) r.schoolName = user.schoolName;
+          if (user.schoolCode) r.schoolCode = user.schoolCode;
+          if (user.district) r.district = user.district;
+          if (user.municipality) r.municipality = user.municipality;
+          if (user.supervisorName) r.supervisorName = user.supervisorName;
+          if (user.supervisorId) r.supervisorId = user.supervisorId;
+          reportsChanged = true;
+        }
+      });
+      if (reportsChanged) {
+        localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
+      }
+    } catch (e) {}
 
     if (typeof fetch !== 'undefined' && targetId) {
       fetch('/api/users/' + encodeURIComponent(targetId), {
@@ -1139,7 +1260,26 @@ const API = {
     } else {
       reports.unshift(reportData);
     }
-    localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
+    try {
+      localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
+    } catch (e) {
+      // Strip inline dataUrl if localStorage quota exceeded
+      try {
+        reports.forEach(rep => {
+          if (Array.isArray(rep.attachments)) {
+            rep.attachments = rep.attachments.map(a => {
+              if (a && a.dataUrl && (a.url || a.id)) {
+                const copy = { ...a };
+                delete copy.dataUrl;
+                return copy;
+              }
+              return a;
+            });
+          }
+        });
+        localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
+      } catch (e2) {}
+    }
     return reportData;
   },
 
@@ -1200,7 +1340,105 @@ const API = {
 		)) || null;
 	},
 
- saveReport(reportData) {
+  async uploadAttachment(reportId, filePayload) {
+    const attId = filePayload.id || `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const payload = { ...filePayload, id: attId };
+
+    if (typeof fetch !== 'undefined' && reportId) {
+      try {
+        const res = await fetch('/api/upload/' + encodeURIComponent(reportId), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.success && data.attachment) {
+            return data.attachment;
+          }
+        }
+      } catch (err) {
+        console.warn('Upload attachment API fallback to inline saveReport:', err);
+      }
+    }
+
+    return {
+      id: attId,
+      name: payload.name || 'נספח',
+      size: payload.size || '',
+      sizeBytes: payload.sizeBytes || 0,
+      type: payload.type || 'application/pdf',
+      uploadDate: payload.uploadDate || new Date().toISOString().slice(0, 10),
+      url: `/api/upload/${attId}`,
+      dataUrl: payload.dataUrl
+    };
+  },
+
+  openReportAttachment(reportId, attIndexOrId) {
+    let report = reportId ? this.getReportById(reportId) : null;
+    if (!report && typeof window !== 'undefined') {
+      const candidates = [
+        window.currentActiveReport,
+        window.currentReport,
+        window.activeReviewReport,
+        window.activeAdminReviewReport,
+        window.activeViewingReport
+      ];
+      report = candidates.find(r => r && (!reportId || String(r.id) === String(reportId))) || candidates.find(Boolean) || null;
+    }
+
+    const attachments = (report && Array.isArray(report.attachments)) ? report.attachments : [];
+    let att = null;
+    if (typeof attIndexOrId === 'number' || /^\d+$/.test(String(attIndexOrId))) {
+      att = attachments[Number(attIndexOrId)];
+    }
+    if (!att && attIndexOrId) {
+      att = attachments.find(a => a && (a.id === attIndexOrId || a.name === attIndexOrId));
+    }
+    if (!att && typeof attIndexOrId === 'object') {
+      att = attIndexOrId;
+    }
+
+    if (!att) {
+      if (typeof showToast === 'function') showToast('הקובץ המבוקש לא נמצא בדוח זה', 'warning');
+      return;
+    }
+
+    // 1. If inline dataUrl is available, open via Blob URL
+    if (att.dataUrl && typeof att.dataUrl === 'string' && att.dataUrl.startsWith('data:')) {
+      try {
+        const parts = att.dataUrl.split(',');
+        const mimeMatch = parts[0].match(/:(.*?);/);
+        const mime = (mimeMatch && mimeMatch[1]) || att.type || 'application/pdf';
+        const bstr = atob(parts[1]);
+        let n = bstr.length;
+        const u8arr = new Uint8Array(n);
+        while (n--) {
+          u8arr[n] = bstr.charCodeAt(n);
+        }
+        const blob = new Blob([u8arr], { type: mime });
+        const blobUrl = URL.createObjectURL(blob);
+        window.open(blobUrl, '_blank');
+        return;
+      } catch (e) {
+        console.warn('Blob open fallback:', e);
+      }
+    }
+
+    // 2. If server URL or attachment ID is present, open /api/upload/:id
+    const targetUrl = att.url || (att.id ? `/api/upload/${encodeURIComponent(att.id)}` : '');
+    if (targetUrl) {
+      window.open(targetUrl, '_blank');
+      return;
+    }
+
+    // 3. Legacy attachment metadata without file payload
+    if (typeof showToast === 'function') {
+      showToast(`הקובץ "${att.name || 'נספח'}" צורף בגרסה קודמת ללא תוכן הקובץ. יש לצרף את הקובץ מחדש.`, 'warning');
+    }
+  },
+
+ saveReport(reportData, options = {}) {
  initStorage();
  const reports = JSON.parse(localStorage.getItem(STORAGE_KEYS.REPORTS) || '[]');
  let report = null;
@@ -1212,6 +1450,23 @@ const API = {
 
  if (reportData.daysData && Array.isArray(reportData.daysData)) {
  reportData.daysData.forEach(d => {
+ const hasTwoReasons = Boolean((d.overtimeReason1 || '').trim() && (d.overtimeReason2 || '').trim());
+ if (hasTwoReasons) {
+   const h1 = Math.round(parseFloat(d.overtimeHours1 || 0));
+   const h2 = Math.round(parseFloat(d.overtimeHours2 || 0));
+   d.overtimeHours1 = h1;
+   d.overtimeHours2 = h2;
+   d.overtimeHours = h1 + h2;
+   d.overtimeReason = `${d.overtimeReason1.trim()} + ${d.overtimeReason2.trim()}`;
+ } else if (d.overtimeHours1 !== undefined && !d.overtimeReason2) {
+   const h1 = Math.round(parseFloat(d.overtimeHours1 || 0));
+   d.overtimeHours1 = h1;
+   d.overtimeHours2 = 0;
+   d.overtimeHours = h1;
+   if (d.overtimeReason1 !== undefined) {
+     d.overtimeReason = (d.overtimeReason1 || '').trim();
+   }
+ }
  totalFixed += parseFloat(d.fixedHours || 0);
  totalAbsence += parseFloat(d.absenceHours || 0);
  totalOvertime += parseFloat(d.overtimeHours || 0);
@@ -1222,6 +1477,7 @@ const API = {
  reportData.totalAbsenceHours = totalAbsence;
  reportData.totalOvertimeHours = totalOvertime;
  reportData.totalPayableHours = Math.max(0, totalFixed - totalAbsence + totalOvertime);
+ reportData.attachments = Array.isArray(reportData.attachments) ? reportData.attachments : [];
 
  const idx = reports.findIndex(r => r.id === reportData.id);
  if (idx >= 0) {
@@ -1243,14 +1499,21 @@ const API = {
  reports.unshift(report);
  }
 
-  localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
+  this.saveReportLocally(report);
 
-  if (typeof fetch !== 'undefined' && report && report.id) {
+  if (!options.skipRemote && typeof fetch !== 'undefined' && report && report.id) {
     fetch('/api/reports/' + encodeURIComponent(report.id), {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(report)
-    }).catch(err => console.warn('Firestore report write-through warning:', err));
+    })
+      .then(res => res.ok ? res.json() : null)
+      .then(data => {
+        if (data && data.report) {
+          this.saveReportLocally(data.report);
+        }
+      })
+      .catch(err => console.warn('Firestore report write-through warning:', err));
   }
 
   return report;
@@ -1292,43 +1555,38 @@ const API = {
 
   async sendAutomaticPrincipalEmail(report, teacher) {
     if (!report) return { success: false, error: 'דוח לא נמצא' };
-    
-    const principalEmail = (teacher && (teacher.principalEmail || teacher.principal_email)) || 
-                           report.principalEmail || 
-                           report.principal_email || 
-                           'principal@school.gov.il';
-    
-    const principalName = (teacher && teacher.principalName) || report.principalName || 'מנהל/ת בית הספר';
-    const teacherName = (teacher && teacher.name) || report.teacherName || 'מורה של"ח';
-    const teacherId = (teacher && (teacher.id || teacher.id_number)) || report.teacherId || '';
+
+    const freshTeacher = (teacher && teacher.id && this.getUserById(teacher.id)) || (report.teacherId && this.getUserById(report.teacherId)) || teacher;
+    const effTeacher = freshTeacher ? { ...teacher, ...freshTeacher } : teacher;
+
+    const principalEmail = this.pickValidPrincipalEmail(
+      effTeacher && (effTeacher.principalEmail || effTeacher.principal_email),
+      teacher && (teacher.principalEmail || teacher.principal_email),
+      report.principalEmail,
+      report.principal_email
+    );
+
+    const principalName = (effTeacher && effTeacher.principalName && effTeacher.principalName !== 'מנהל/ת מוסד' ? effTeacher.principalName : null) ||
+                          (report.principalName && report.principalName !== 'מנהל/ת מוסד' ? report.principalName : null) ||
+                          (effTeacher && effTeacher.principalName) ||
+                          report.principalName ||
+                          'מנהל/ת בית הספר';
+    const teacherName = (effTeacher && effTeacher.name) || report.teacherName || 'מורה של"ח';
+    const teacherId = (effTeacher && (effTeacher.username || effTeacher.id || effTeacher.id_number)) || report.teacherId || '';
     const monthName = HEBREW_MONTHS_NAME[(report.month || 1) - 1] || report.month;
     const year = report.year || new Date().getFullYear();
-    const reviewUrl = this.getPrincipalReviewUrl(report, teacher);
+    const reviewUrl = this.getPrincipalReviewUrl(report, effTeacher);
 
-    // Calculate totals and overtime breakdown
+    // Automatic email sending to principals is disabled; only generate the direct review link
     let totalRegular = 0;
     let totalOvertime = 0;
     let totalAbsence = 0;
-    const overtimeBreakdown = [];
 
     if (Array.isArray(report.daysData)) {
       report.daysData.forEach(d => {
         totalRegular += parseFloat(d.fixedHours || 0);
-        const ot = parseFloat(d.overtimeHours || 0);
-        totalOvertime += ot;
+        totalOvertime += parseFloat(d.overtimeHours || 0);
         totalAbsence += parseFloat(d.absenceHours || 0);
-
-        if (ot > 0 || d.isFieldDay) {
-          overtimeBreakdown.push({
-            dayOfMonth: d.dayOfMonth,
-            dayName: d.dayName,
-            dateStr: d.dateStr || `${d.dayOfMonth}/${report.month}/${report.year}`,
-            overtimeHours: ot,
-            overtimeReason: d.overtimeReason || (d.isFieldDay ? 'יום שדה' : 'שעות נוספות'),
-            gradeClass: d.gradeClass || '',
-            description: d.description || ''
-          });
-        }
       });
     }
 
@@ -1336,7 +1594,7 @@ const API = {
     const emailBody = `שלום ${principalName},
 
 הוגש לאישורך דוח שעות פעילות חודשי בשל"ח עבור חודש ${monthName} ${year} של המורה ${teacherName}${teacherId ? ` (שם משתמש: ${teacherId})` : ''}.
-מוסד חינוכי: ${(teacher && teacher.schoolName) || report.schoolName || ''}
+מוסד חינוכי: ${(effTeacher && effTeacher.schoolName) || report.schoolName || ''}
 
 סיכום שעות חודשי:
 - שעות קבועות: ${totalRegular}
@@ -1349,71 +1607,9 @@ ${reviewUrl}
 בברכה,
 מערכת דיווח שעות פעילות של"ח וידיעת הארץ`;
 
-    let emailSentSuccessfully = false;
-    let mailDocId = null;
-
-    // 1. Dispatch to backend which writes to Firestore 'mail' collection for Firebase Trigger Email Extension
-    try {
-      if (typeof fetch !== 'undefined' && principalEmail && principalEmail.includes('@')) {
-        const payload = {
-          targetEmail: principalEmail,
-          principalName,
-          teacherName,
-          teacherId,
-          monthName,
-          year,
-          schoolName: (teacher && teacher.schoolName) || report.schoolName || '',
-          schoolCode: (teacher && teacher.schoolCode) || report.schoolCode || '',
-          municipality: (teacher && teacher.municipality) || report.municipality || '',
-          district: (teacher && teacher.district) || report.district || '',
-          jobScope: (teacher && (teacher.jobScope || teacher.job_percentage)) || 100,
-          totalRegularHours: totalRegular,
-          totalOvertimeHours: totalOvertime,
-          totalAbsenceHours: totalAbsence,
-          overtimeBreakdown,
-          reviewUrl,
-          principalToken: report.principalToken || report.principal_token
-        };
-
-        const res = await fetch(`/api/reports/${encodeURIComponent(report.id)}/send-principal-email`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json'
-          },
-          body: JSON.stringify(payload)
-        }).catch(() => null);
-
-        if (res && res.ok) {
-          const resData = await res.json().catch(() => ({}));
-          emailSentSuccessfully = true;
-          mailDocId = resData.mailDocId || null;
-        }
-      }
-    } catch (e) {
-      console.warn('Firebase email dispatch notice:', e);
-    }
-
-    // 2. Record in report audit history
-    const updatedReport = this.getReportById(report.id);
-    if (updatedReport) {
-      updatedReport.auditHistory = updatedReport.auditHistory || [];
-      updatedReport.auditHistory.push({
-        date: formatDateTime(new Date()),
-        user: 'מערכת (Firebase Trigger Email Extension)',
-        action: `נשלח אוטומטית למייל המנהל/ת (${principalEmail}): אישור דוח שעות חודש ${monthName} ${year}`
-      });
-      updatedReport.lastEmailSentTo = principalEmail;
-      updatedReport.lastEmailSentAt = new Date().toISOString();
-      if (mailDocId) {
-        updatedReport.mailDocId = mailDocId;
-      }
-      this.saveReport(updatedReport);
-    }
-
     return {
       success: true,
-      emailSentSuccessfully,
+      emailSentSuccessfully: false,
       principalEmail,
       principalName,
       reviewUrl,
@@ -1442,12 +1638,25 @@ ${reviewUrl}
  }
  }
 
- if (user) {
-   if (!report.principalName && user.principalName) report.principalName = user.principalName;
-   if (!report.principalEmail && (user.principalEmail || user.principal_email)) report.principalEmail = user.principalEmail || user.principal_email;
-   if (!report.schoolCode && user.schoolCode) report.schoolCode = user.schoolCode;
-   if (!report.schoolName && user.schoolName) report.schoolName = user.schoolName;
-   if (!report.principalToken) report.principalToken = user.principalToken || (user.schoolCode ? 'PRINCIPAL_TOKEN_' + user.schoolCode : 'PRINCIPAL_TOKEN_SCHOOL');
+ const freshUser = (user && user.id && this.getUserById(user.id)) || (report.teacherId && this.getUserById(report.teacherId)) || user;
+ const effUser = freshUser ? { ...user, ...freshUser } : user;
+
+ if (effUser) {
+   if (effUser.principalName && (!report.principalName || report.principalName === 'מנהל/ת מוסד' || effUser.principalName !== 'מנהל/ת מוסד')) {
+     report.principalName = effUser.principalName;
+   }
+   const resolvedEmail = this.pickValidPrincipalEmail(
+     effUser.principalEmail || effUser.principal_email,
+     user && (user.principalEmail || user.principal_email),
+     report.principalEmail,
+     report.principal_email
+   );
+   if (resolvedEmail) {
+     report.principalEmail = resolvedEmail;
+   }
+   if (effUser.schoolCode) report.schoolCode = effUser.schoolCode;
+   if (effUser.schoolName) report.schoolName = effUser.schoolName;
+   if (!report.principalToken) report.principalToken = effUser.principalToken || (effUser.schoolCode ? 'PRINCIPAL_TOKEN_' + effUser.schoolCode : 'PRINCIPAL_TOKEN_SCHOOL');
  }
 
  report.status = 'pending_principal';
@@ -1455,7 +1664,7 @@ ${reviewUrl}
  report.auditHistory = report.auditHistory || [];
  report.auditHistory.push({
  date: formatDateTime(new Date()),
- user: `${user ? user.name : 'מורה'} (מורה)`,
+ user: `${effUser ? effUser.name : 'מורה'} (מורה)`,
  action: 'הגשת הדוח לאישור מנהל/ת בית הספר'
  });
 
@@ -1466,7 +1675,13 @@ ${reviewUrl}
  const report = this.getReportById(reportId);
  if (!report) throw new Error('דוח לא נמצא');
 
- report.status = 'pending_supervisor';
+ const alreadySupervisorApproved = Boolean(
+   report.supervisorApprovedAt ||
+   ['pending_admin', 'supervisor_edited', 'approved_paid', 'supervisor_approved'].includes(report.status)
+ );
+ if (!alreadySupervisorApproved) {
+   report.status = 'pending_supervisor';
+ }
  report.principalApprovedAt = new Date().toISOString();
  report.principalRemarks = remarks;
  report.auditHistory = report.auditHistory || [];
@@ -1486,7 +1701,13 @@ ${reviewUrl}
    }
    if (!report) throw new Error('דוח לא נמצא');
 
-   report.status = 'pending_supervisor';
+   const alreadySupervisorApproved = Boolean(
+     report.supervisorApprovedAt ||
+     ['pending_admin', 'supervisor_edited', 'approved_paid', 'supervisor_approved'].includes(report.status)
+   );
+   if (!alreadySupervisorApproved) {
+     report.status = 'pending_supervisor';
+   }
    report.principalApprovedAt = new Date().toISOString();
    report.principalRemarks = remarks;
    report.auditHistory = report.auditHistory || [];
@@ -1576,73 +1797,180 @@ ${reviewUrl}
    return report;
  },
 
- supervisorApprove(reportId, supervisorUser, remarks = '', editedDays = null) {
- const report = this.getReportById(reportId);
- if (!report) throw new Error('דוח לא נמצא');
+  normalizeDistrict(district) {
+    return stripInvisibleChars(String(district || '')).replace(/^מחוז\s+/, '').trim();
+  },
 
- let hasEdits = false;
- if (editedDays && Array.isArray(editedDays)) {
- report.daysData = editedDays;
- hasEdits = editedDays.some(d => d.supervisorEdited);
- }
+  getUserDistrict(user, allUsers = null) {
+    if (!user) return 'מרכז';
+    if (user.role === 'teacher' && (user.supervisorId || user.supervisorName)) {
+      const users = allUsers || this.getUsers();
+      const supId = stripInvisibleChars(String(user.supervisorId || ''));
+      const supName = stripInvisibleChars(String(user.supervisorName || ''));
+      const sup = users.find(s => s && s.role === 'supervisor' && (
+        (supId && (stripInvisibleChars(String(s.id || '')) === supId || stripInvisibleChars(String(s.username || '')) === supId || stripInvisibleChars(String(s.id_number || '')) === supId)) ||
+        (supName && (stripInvisibleChars(String(s.name || '')) === supName || stripInvisibleChars(String(s.full_name || '')) === supName))
+      ));
+      if (sup && sup.district) {
+        const supDist = this.normalizeDistrict(sup.district);
+        if (supDist && supDist !== 'ארצי') {
+          return supDist;
+        }
+      }
+    }
+    return this.normalizeDistrict(user.district || 'מרכז') || 'מרכז';
+  },
 
- report.status = hasEdits ? 'supervisor_edited' : 'pending_admin';
- report.supervisorApprovedAt = new Date().toISOString();
- report.supervisorRemarks = remarks;
- report.auditHistory = report.auditHistory || [];
- report.auditHistory.push({
- date: formatDateTime(new Date()),
- user: `${supervisorUser.name} (מנחה מחוזי)`,
- action: hasEdits
- ? `אישור עם עריכת שעות ישירה והעברה לממונה: "${remarks || 'בוצעו תיקונים'}"`
- : `אישור מנחה והעברה לממונה` + (remarks ? `: "${remarks}"` : '')
- });
+  getReportDistrict(report) {
+    if (!report) return 'מרכז';
+    const users = this.getUsers();
+    const teacher = report.teacherId ? this.getUserById(report.teacherId) : null;
+    if (teacher) {
+      return this.getUserDistrict(teacher, users);
+    }
+    if (report.supervisorId || report.supervisorName) {
+      const supId = stripInvisibleChars(String(report.supervisorId || ''));
+      const supName = stripInvisibleChars(String(report.supervisorName || ''));
+      const sup = users.find(s => s && s.role === 'supervisor' && (
+        (supId && (stripInvisibleChars(String(s.id || '')) === supId || stripInvisibleChars(String(s.username || '')) === supId)) ||
+        (supName && (stripInvisibleChars(String(s.name || '')) === supName || stripInvisibleChars(String(s.full_name || '')) === supName))
+      ));
+      if (sup && sup.district) {
+        const supDist = this.normalizeDistrict(sup.district);
+        if (supDist && supDist !== 'ארצי') return supDist;
+      }
+    }
+    return this.normalizeDistrict(report.district || 'מרכז') || 'מרכז';
+  },
 
- return this.saveReport(report);
- },
+  getAdminByDistrict(district) {
+    const target = this.normalizeDistrict(district);
+    if (!target) return null;
+    const users = this.getUsers();
+    const admins = users.filter(u => u.role === 'admin');
+    return admins.find(a => this.normalizeDistrict(a.district) === target) || null;
+  },
 
- supervisorReturnToTeacher(reportId, supervisorUser, remarks) {
- const report = this.getReportById(reportId);
- if (!report) throw new Error('דוח לא נמצא');
+  getReportStatusInfo(report) {
+    if (!report) return { label: '', badgeClass: 'badge-draft' };
+    const base = REPORT_STATUSES[report.status] || { label: report.status, badgeClass: 'badge-draft' };
+    if (report.status === 'pending_admin' || report.status === 'supervisor_edited') {
+      const dist = this.getReportDistrict(report);
+      const adminUser = this.getAdminByDistrict(dist);
+      const adminDisplayName = report.assignedAdminName || (adminUser && (adminUser.name || adminUser.full_name)) || '';
+      const shortName = adminDisplayName ? String(adminDisplayName).split(/\s*[-–]\s*/)[0].trim() : '';
+      if (report.status === 'pending_admin') {
+        const suffix = shortName ? ` (${shortName} - מחוז ${dist})` : (dist ? ` (מחוז ${dist})` : '');
+        return {
+          label: `ממתין לאישור ממונה${suffix}`,
+          badgeClass: base.badgeClass
+        };
+      } else {
+        const suffix = shortName ? ` (${shortName} - מחוז ${dist})` : (dist ? ` (מחוז ${dist})` : '');
+        return {
+          label: `עודכן ע"י מנחה – ממתין לממונה${suffix}`,
+          badgeClass: base.badgeClass
+        };
+      }
+    }
+    return base;
+  },
 
- report.status = 'returned';
- report.supervisorRemarks = remarks;
- report.signatureId = null; // Reset signatures
- report.auditHistory = report.auditHistory || [];
- report.auditHistory.push({
- date: formatDateTime(new Date()),
- user: `${supervisorUser.name} (מנחה מחוזי)`,
- action: `החזרת הדוח לתיקון המורה: "${remarks}"`
- });
+  supervisorApprove(reportId, supervisorUser, remarks = '', editedDays = null) {
+    const report = this.getReportById(reportId);
+    if (!report) throw new Error('דוח לא נמצא');
 
- return this.saveReport(report);
- },
+    let hasEdits = false;
+    if (editedDays && Array.isArray(editedDays)) {
+      report.daysData = editedDays;
+      hasEdits = editedDays.some(d => d.supervisorEdited);
+    }
 
- adminFinalApprove(reportId, adminUser) {
- const report = this.getReportById(reportId);
- if (!report) throw new Error('דוח לא נמצא');
+    const teacher = report.teacherId ? this.getUserById(report.teacherId) : null;
+    const targetDistrict = teacher
+      ? this.getUserDistrict(teacher)
+      : (this.normalizeDistrict(report.district || (supervisorUser && supervisorUser.district) || 'מרכז') || 'מרכז');
+    report.district = targetDistrict;
 
- const randomSigNum = Math.floor(100000 + Math.random() * 900000);
- const sigId = `SIG-${report.year}-${String(report.month).padStart(2, '0')}-${randomSigNum}`;
- const rsaHash = `RSA-2048: SHA256:${generateMockHash(report)}`;
+    const districtAdmin = this.getAdminByDistrict(targetDistrict);
+    if (districtAdmin) {
+      report.assignedAdminId = districtAdmin.id;
+      report.assignedAdminName = districtAdmin.name || districtAdmin.full_name || '';
+    } else {
+      report.assignedAdminId = null;
+      report.assignedAdminName = '';
+    }
 
- report.status = 'approved_paid';
- report.adminApprovedAt = new Date().toISOString();
- report.signatureId = sigId;
- report.rsaFingerprint = rsaHash;
- report.auditHistory = report.auditHistory || [];
- report.auditHistory.push({
- date: formatDateTime(new Date()),
-      user: `${(adminUser && adminUser.name) || 'רונן ממונה מחוז מרכז'} (ממונה ארצי)`,
- action: `אישור סופי לתשלום והנפקת חתימה דיגיטלית מאובטחת (${sigId})`
- });
+    const adminShortName = districtAdmin
+      ? String(districtAdmin.name || districtAdmin.full_name || '').split(/\s*[-–]\s*/)[0].trim()
+      : '';
+    const adminTargetDesc = `ממונה מחוז ${targetDistrict}${adminShortName ? ' (' + adminShortName + ')' : ''}`;
 
- return this.saveReport(report);
- },
+    report.status = hasEdits ? 'supervisor_edited' : 'pending_admin';
+    report.supervisorApprovedAt = new Date().toISOString();
+    report.supervisorRemarks = remarks;
+    report.auditHistory = report.auditHistory || [];
+    report.auditHistory.push({
+      date: formatDateTime(new Date()),
+      user: `${(supervisorUser && supervisorUser.name) || 'מנחה'} (מנחה מחוזי)`,
+      action: hasEdits
+        ? `אישור עם עריכת שעות ישירה והעברה ל${adminTargetDesc}: "${remarks || 'בוצעו תיקונים'}"`
+        : `אישור מנחה והעברה ל${adminTargetDesc}` + (remarks ? `: "${remarks}"` : '')
+    });
 
- adminReturnForEdits(reportId, adminUser, targetRole, remarks) {
- const report = this.getReportById(reportId);
- if (!report) throw new Error('דוח לא נמצא');
+    return this.saveReport(report);
+  },
+
+  supervisorReturnToTeacher(reportId, supervisorUser, remarks) {
+    const report = this.getReportById(reportId);
+    if (!report) throw new Error('דוח לא נמצא');
+
+    report.status = 'returned';
+    report.supervisorRemarks = remarks;
+    report.signatureId = null; // Reset signatures
+    report.auditHistory = report.auditHistory || [];
+    report.auditHistory.push({
+      date: formatDateTime(new Date()),
+      user: `${(supervisorUser && supervisorUser.name) || 'מנחה'} (מנחה מחוזי)`,
+      action: `החזרת הדוח לתיקון המורה: "${remarks}"`
+    });
+
+    return this.saveReport(report);
+  },
+
+  adminFinalApprove(reportId, adminUser) {
+    const report = this.getReportById(reportId);
+    if (!report) throw new Error('דוח לא נמצא');
+
+    const randomSigNum = Math.floor(100000 + Math.random() * 900000);
+    const sigId = `SIG-${report.year}-${String(report.month).padStart(2, '0')}-${randomSigNum}`;
+    const rsaHash = `RSA-2048: SHA256:${generateMockHash(report)}`;
+
+    const targetDistrict = this.normalizeDistrict((adminUser && adminUser.district) || report.district || 'מרכז') || 'מרכז';
+    const districtAdmin = adminUser || this.getAdminByDistrict(targetDistrict);
+    const adminName = (districtAdmin && (districtAdmin.name || districtAdmin.full_name)) || `ממונה מחוז ${targetDistrict}`;
+
+    report.status = 'approved_paid';
+    report.adminApprovedAt = new Date().toISOString();
+    report.signatureId = sigId;
+    report.rsaFingerprint = rsaHash;
+    report.auditHistory = report.auditHistory || [];
+    report.auditHistory.push({
+      date: formatDateTime(new Date()),
+      user: `${adminName} (ממונה מחוז ${targetDistrict})`,
+      action: `אישור סופי לתשלום והנפקת חתימה דיגיטלית מאובטחת (${sigId})`
+    });
+
+    return this.saveReport(report);
+  },
+
+  adminReturnForEdits(reportId, adminUser, targetRole, remarks) {
+    const report = this.getReportById(reportId);
+    if (!report) throw new Error('דוח לא נמצא');
+
+    const targetDistrict = this.normalizeDistrict((adminUser && adminUser.district) || report.district || 'מרכז') || 'מרכז';
+    const districtAdmin = adminUser || this.getAdminByDistrict(targetDistrict);
+    const adminName = (districtAdmin && (districtAdmin.name || districtAdmin.full_name)) || `ממונה מחוז ${targetDistrict}`;
 
     report.status = targetRole === 'supervisor' ? 'pending_supervisor' : 'returned';
     report.adminRemarks = remarks;
@@ -1650,7 +1978,7 @@ ${reviewUrl}
     report.auditHistory = report.auditHistory || [];
     report.auditHistory.push({
       date: formatDateTime(new Date()),
-      user: `${adminUser.name || 'רונן'} (ממונה מחוז מרכז)`,
+      user: `${adminName} (ממונה מחוז ${targetDistrict})`,
       action: `החזרה ל${targetRole === 'supervisor' ? 'מנחה' : 'מורה'}: "${remarks}"`
     });
 
@@ -1661,17 +1989,27 @@ ${reviewUrl}
     localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
   },
 
-  getSupervisors() {
+  getSupervisors(district = null) {
     const users = this.getUsers();
-    return users.filter(u => u.role === 'supervisor');
+    const supervisors = users.filter(u => u.role === 'supervisor');
+    const cleanDist = this.normalizeDistrict(district);
+    if (cleanDist && cleanDist !== 'ארצי') {
+      return supervisors.filter(u => this.getUserDistrict(u, users) === cleanDist);
+    }
+    return supervisors;
   },
 
-  getAdminUsers() {
+  getAdminUsers(district = null) {
     const users = this.getUsers();
-    return users.filter(u => u.role === 'teacher' || u.role === 'supervisor');
+    const roster = users.filter(u => u.role === 'teacher' || u.role === 'supervisor');
+    const cleanDist = this.normalizeDistrict(district);
+    if (cleanDist && cleanDist !== 'ארצי') {
+      return roster.filter(u => this.getUserDistrict(u, users) === cleanDist);
+    }
+    return roster;
   },
 
-  adminCreateTeacher({ firstName, lastName, supervisorId, username, password, phone, schoolName, schoolCode }) {
+  adminCreateTeacher({ firstName, lastName, supervisorId, username, password, phone, schoolName, schoolCode, district }) {
     const users = this.getUsers();
     const cleanUsername = String(username).trim();
     const cleanPassword = String(password).trim();
@@ -1683,6 +2021,7 @@ ${reviewUrl}
     }
 
     const supervisor = users.find(u => String(u.id) === String(supervisorId) || (u.id_number && String(u.id_number) === String(supervisorId))) || { name: 'אברהם מנחה' };
+    const resolvedDistrict = this.normalizeDistrict(district || (supervisor && supervisor.district) || 'מרכז') || 'מרכז';
 
     const newTeacher = {
       id: cleanUsername,
@@ -1693,10 +2032,10 @@ ${reviewUrl}
       full_name: fullName,
       role: 'teacher',
       email: `${cleanUsername}@education.gov.il`,
-      schoolName: schoolName ? schoolName.trim() : 'תיכון מחוזי מרכז',
+      schoolName: schoolName ? schoolName.trim() : `תיכון מחוזי ${resolvedDistrict}`,
       schoolCode: schoolCode ? schoolCode.trim() : '123456',
-      district: 'מרכז',
-      municipality: 'מרכז',
+      district: resolvedDistrict,
+      municipality: resolvedDistrict,
       supervisorName: supervisor.name,
       supervisorId: supervisorId,
       principalName: 'שרה כהן',
@@ -1732,6 +2071,8 @@ ${reviewUrl}
       throw new Error('משתמש עם שם משתמש זה כבר קיים במערכת');
     }
 
+    const resolvedDistrict = this.normalizeDistrict(district || 'מרכז') || 'מרכז';
+
     const newSupervisor = {
       id: cleanUsername,
       username: cleanUsername,
@@ -1741,7 +2082,7 @@ ${reviewUrl}
       full_name: fullName,
       role: 'supervisor',
       email: `${cleanUsername}@education.gov.il`,
-      district: district || 'מרכז'
+      district: resolvedDistrict
     };
 
     users.push(newSupervisor);
@@ -2008,95 +2349,134 @@ ${reviewUrl}
     return true;
   },
 
-  deleteUser(userId, performedByUser = null) {
+  async deleteUser(userId, performedByUser = null) {
     initStorage();
+    const cleanTarget = stripInvisibleChars(String(userId || ''));
     const users = JSON.parse(localStorage.getItem(STORAGE_KEYS.USERS) || '[]');
-    const idx = users.findIndex(u => u.id === userId);
+    const matchFn = (u) => {
+      if (!u) return false;
+      const uid = stripInvisibleChars(String(u.id || ''));
+      const uname = stripInvisibleChars(String(u.username || ''));
+      const idnum = stripInvisibleChars(String(u.id_number || ''));
+      return uid === cleanTarget || uname === cleanTarget || idnum === cleanTarget;
+    };
+
+    const idx = users.findIndex(matchFn);
     if (idx < 0) {
       throw new Error('משתמש לא נמצא');
     }
 
-    const deletedUser = users.splice(idx, 1)[0];
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
-
-    if (typeof fetch !== 'undefined') {
-      fetch('/api/users/' + encodeURIComponent(userId), {
-        method: 'DELETE'
-      }).catch(err => console.warn('Firestore delete user warning:', err));
-    }
+    const deletedUser = users[idx];
+    const remainingUsers = users.filter(u => !matchFn(u));
+    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(remainingUsers));
 
     const audit = JSON.parse(localStorage.getItem(STORAGE_KEYS.AUDIT_LOGS) || '[]');
+    const roleLabels = { teacher: 'מורה', supervisor: 'מנחה', admin: 'ממונה', site_admin: 'מנהל אתר', principal: 'מנהל/ת' };
+    const performerRole = performedByUser ? (roleLabels[performedByUser.role] || 'מנהל') : 'מנהל אתר';
     audit.push({
       date: formatDateTime(new Date()),
-      user: performedByUser ? `${performedByUser.name} (מנהל אתר)` : 'מנהל אתר',
-      action: `מחיקת משתמש ${deletedUser.name} (${deletedUser.role})`
+      user: performedByUser ? `${performedByUser.name || performedByUser.id} (${performerRole})` : 'מנהל אתר',
+      action: `מחיקת משתמש ${deletedUser.name || deletedUser.full_name || cleanTarget} (${roleLabels[deletedUser.role] || deletedUser.role})`
     });
     localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(audit));
+
+    if (typeof fetch !== 'undefined') {
+      try {
+        await fetch('/api/users/' + encodeURIComponent(cleanTarget), {
+          method: 'DELETE'
+        });
+      } catch (err) {
+        console.warn('Firestore delete user warning:', err);
+      }
+    }
 
     return true;
   },
 
-  updateUser(userId, updateData, performedByUser = null) {
+  async updateUser(userId, updateData, performedByUser = null) {
     initStorage();
+    const cleanTarget = stripInvisibleChars(String(userId || ''));
     const users = this.getUsers();
-    const userIndex = users.findIndex(u => String(u.id) === String(userId) || (u.id_number && String(u.id_number) === String(userId)) || (u.username && String(u.username) === String(userId)));
+    const matchFn = (u) => {
+      if (!u) return false;
+      const uid = stripInvisibleChars(String(u.id || ''));
+      const uname = stripInvisibleChars(String(u.username || ''));
+      const idnum = stripInvisibleChars(String(u.id_number || ''));
+      return uid === cleanTarget || uname === cleanTarget || idnum === cleanTarget;
+    };
+
+    const userIndex = users.findIndex(matchFn);
     if (userIndex < 0) {
       throw new Error('משתמש לא נמצא במערכת');
     }
 
     const current = users[userIndex];
-    const oldId = current.id;
+    const oldId = stripInvisibleChars(String(current.id || cleanTarget));
 
     // Handle name
-    let newFullName = current.name;
-    if (updateData.firstName || updateData.lastName) {
+    let newFullName = current.name || current.full_name || '';
+    if (updateData.firstName !== undefined || updateData.lastName !== undefined) {
       const fName = (updateData.firstName || '').trim();
       const lName = (updateData.lastName || '').trim();
-      newFullName = `${fName} ${lName}`.trim() || current.name;
+      newFullName = `${fName} ${lName}`.trim() || newFullName;
     } else if (updateData.name) {
       newFullName = updateData.name.trim();
     }
 
     // Handle username/id change if requested
-    let newId = current.id;
-    if (updateData.username && updateData.username.trim() !== current.id) {
-      const cleanUsername = updateData.username.trim();
-      if (users.some(u => (u.id === cleanUsername || u.username === cleanUsername) && u.id !== current.id)) {
+    let newId = oldId;
+    if (updateData.username && stripInvisibleChars(updateData.username) !== oldId) {
+      const cleanUsername = stripInvisibleChars(updateData.username);
+      if (users.some((u, idx) => idx !== userIndex && (stripInvisibleChars(String(u.id)) === cleanUsername || stripInvisibleChars(String(u.username || '')) === cleanUsername))) {
         throw new Error('שם משתמש זה כבר קיים במערכת');
       }
       newId = cleanUsername;
     }
 
+    // Handle role change if requested
+    const newRole = updateData.role || current.role || 'teacher';
+
     // Handle supervisor assignment
     let supervisorName = current.supervisorName;
     let supervisorId = current.supervisorId;
+    let assignedSup = null;
     if (updateData.supervisorId !== undefined) {
       supervisorId = updateData.supervisorId;
-      const sup = users.find(u => u.id === supervisorId || u.username === supervisorId);
-      supervisorName = sup ? sup.name : (updateData.supervisorName || current.supervisorName);
+      assignedSup = users.find(u => stripInvisibleChars(String(u.id)) === stripInvisibleChars(String(supervisorId)) || stripInvisibleChars(String(u.username || '')) === stripInvisibleChars(String(supervisorId)) || (u.name && u.name === supervisorId));
+      supervisorName = assignedSup ? (assignedSup.name || assignedSup.full_name) : (updateData.supervisorName || current.supervisorName);
     }
 
     // Determine password and phone separately and independently
     let newPassword = current.password || current.phone || '';
     if (updateData.password !== undefined && updateData.password !== null && String(updateData.password).trim() !== '') {
-      newPassword = String(updateData.password).trim();
+      newPassword = stripInvisibleChars(String(updateData.password));
     }
 
     let newPhone = current.phone || '';
     if (updateData.phone !== undefined && updateData.phone !== null) {
-      newPhone = String(updateData.phone).trim();
+      newPhone = stripInvisibleChars(String(updateData.phone));
+    }
+
+    let resolvedDistrict = updateData.district !== undefined ? this.normalizeDistrict(updateData.district) : this.normalizeDistrict(current.district || 'מרכז');
+    if (newRole === 'teacher' && assignedSup && assignedSup.district) {
+      const supDist = this.normalizeDistrict(assignedSup.district);
+      if (supDist && supDist !== 'ארצי') {
+        resolvedDistrict = supDist;
+      }
     }
 
     const updatedUser = {
       ...current,
       id: newId,
+      id_number: newId,
       username: newId,
+      role: newRole,
       name: newFullName,
       full_name: newFullName,
       password: newPassword,
       phone: newPhone,
       email: updateData.email !== undefined ? updateData.email.trim() : (current.email || ''),
-      district: updateData.district !== undefined ? updateData.district : current.district,
+      district: resolvedDistrict || 'מרכז',
       schoolName: updateData.schoolName !== undefined ? updateData.schoolName.trim() : current.schoolName,
       schoolCode: updateData.schoolCode !== undefined ? updateData.schoolCode.trim() : current.schoolCode,
       municipality: updateData.municipality !== undefined ? updateData.municipality.trim() : current.municipality,
@@ -2108,12 +2488,15 @@ ${reviewUrl}
     users[userIndex] = updatedUser;
 
     // Cascade changes:
-    // 1. If this was a supervisor and name changed or id changed, update assigned teachers
-    if (current.role === 'supervisor') {
+    // 1. If this was a supervisor and name, id, or district changed, update assigned teachers
+    if (current.role === 'supervisor' || newRole === 'supervisor') {
       users.forEach(u => {
-        if (u.supervisorId === oldId) {
+        if (u.supervisorId === oldId || u.supervisorName === current.name) {
           u.supervisorId = newId;
           u.supervisorName = newFullName;
+          if (updatedUser.district) {
+            u.district = updatedUser.district;
+          }
         }
       });
     }
@@ -2160,18 +2543,22 @@ ${reviewUrl}
     });
     localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(audit));
 
-    // 5. Asynchronously persist to Cloud Firestore backend!
+    // 5. Persist to Cloud Firestore backend and await completion!
     if (typeof fetch !== 'undefined') {
-      fetch('/api/users/' + encodeURIComponent(oldId), {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...updatedUser,
-          oldId: oldId,
-          newId: newId,
-          username: newId
-        })
-      }).catch(err => console.warn('Firestore user update warning:', err));
+      try {
+        await fetch('/api/users/' + encodeURIComponent(oldId), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...updatedUser,
+            oldId: oldId,
+            newId: newId,
+            username: newId
+          })
+        });
+      } catch (err) {
+        console.warn('Firestore user update warning:', err);
+      }
     }
 
     return updatedUser;
@@ -2183,7 +2570,7 @@ ${reviewUrl}
   },
 
   getAllDistricts() {
-    return ['מרכז', 'צפון', 'דרום', 'ירושלים', 'תל אביב', 'חיפה', 'התיישבותי', 'ארצי'];
+    return ['מרכז', 'צפון', 'דרום', 'ירושלים', 'תל אביב', 'חיפה', 'התיישבותי', 'חרדי', 'ארצי'];
   },
 
   exportReportToPDF(report) {
@@ -2378,13 +2765,9 @@ function ensureTeacherProfileModalDOM() {
                 <span class="text-muted">כתובת דוא"ל:</span>
                 <span id="tp-email" style="font-size:0.8125rem; font-weight:500;">—</span>
               </div>
-              <div style="display:flex; justify-content:space-between; border-bottom:1px dashed #eee; padding-bottom:4px;">
+              <div style="display:flex; justify-content:space-between;">
                 <span class="text-muted">מנהל/ת המוסד:</span>
                 <span id="tp-principal-name" style="font-weight:600;">—</span>
-              </div>
-              <div style="display:flex; justify-content:space-between;">
-                <span class="text-muted">דוא"ל מנהל/ת:</span>
-                <span id="tp-principal-email" class="text-muted" style="font-size:0.8125rem;">—</span>
               </div>
             </div>
           </div>
@@ -2431,7 +2814,8 @@ function ensureTeacherProfileModalDOM() {
 
       </div>
 
-      <div class="modal-footer" style="padding: 12px 20px; background:#ffffff; border-top:1px solid var(--outline, #dee2e6);">
+      <div class="modal-footer" style="padding: 12px 20px; background:#ffffff; border-top:1px solid var(--outline, #dee2e6); display:flex; justify-content:space-between; align-items:center;">
+        <div id="tp-admin-actions" style="display:flex; gap:8px;"></div>
         <button type="button" class="btn btn-secondary" onclick="closeTeacherProfileModal()">
           סגור
         </button>
@@ -2525,8 +2909,6 @@ function openTeacherProfileModal(identifier) {
   if (emailEl) emailEl.textContent = teacher.email || '—';
   const princEl = document.getElementById('tp-principal-name');
   if (princEl) princEl.textContent = teacher.principalName || teacher.principal_name || '—';
-  const princMailEl = document.getElementById('tp-principal-email');
-  if (princMailEl) princMailEl.textContent = teacher.principalEmail || teacher.principal_email || '—';
 
   // Populate Weekly Schedule
   const schedule = teacher.weeklySchedule || { 0: 6, 1: 6, 2: 8, 3: 6, 4: 8, 5: 0 };
@@ -2582,6 +2964,35 @@ function openTeacherProfileModal(identifier) {
     if (footHoursEl) footHoursEl.textContent = `${totalWeeklyHours} שעות`;
     const footFieldEl = document.getElementById('tp-foot-field-days-count');
     if (footFieldEl) footFieldEl.textContent = `${totalFieldDays} ימי שדה קבועים בשבוע`;
+  }
+
+  // Populate Admin Edit/Delete quick buttons if available on the current page
+  const adminActionsEl = document.getElementById('tp-admin-actions');
+  if (adminActionsEl) {
+    adminActionsEl.innerHTML = '';
+    const safeId = String(teacher.id || '').replace(/'/g, "\\'");
+    if (typeof window.openEditUserModal === 'function') {
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn btn-primary btn-sm';
+      editBtn.innerHTML = '✏️ עריכת משתמש';
+      editBtn.onclick = () => {
+        closeTeacherProfileModal();
+        window.openEditUserModal(teacher.id);
+      };
+      adminActionsEl.appendChild(editBtn);
+    }
+    if (typeof window.promptDeleteUser === 'function') {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-danger btn-sm';
+      delBtn.innerHTML = '🗑️ מחיקת משתמש';
+      delBtn.onclick = () => {
+        closeTeacherProfileModal();
+        window.promptDeleteUser(teacher.id);
+      };
+      adminActionsEl.appendChild(delBtn);
+    }
   }
 
   // Show modal
@@ -2680,7 +3091,11 @@ function generateReportPDFHtml(report) {
     if (isHoliday) dayBadges += `<span class="pdf-tag tag-holiday">${holidayName || 'חג/חופשה'}</span>`;
     if (d.isFieldDay || d.is_field_day) dayBadges += `<span class="pdf-tag tag-field">יום שדה</span>`;
     
+    const hasTwoOtReasons = Boolean((d.overtimeReason1 || '').trim() && (d.overtimeReason2 || '').trim());
     let otDisplay = d.overtimeHours ? `${d.overtimeHours}` : '-';
+    if (hasTwoOtReasons && !d.supervisorEdited) {
+      otDisplay = `${d.overtimeHours || 0} <span style="font-size:8.5px; color:#495057; font-weight:normal;">(${d.overtimeHours1 || 0}+${d.overtimeHours2 || 0})</span>`;
+    }
     if (d.supervisorEdited && d.originalOvertime !== undefined) {
       otDisplay += ` <span class="pdf-edit-note">(מקורי: ${d.originalOvertime})</span>`;
     }
@@ -2996,8 +3411,25 @@ function generateReportPDFHtml(report) {
     </div>
   </div>
 
+  ${(() => {
+    const prepSummary = API.getTeacherYearlyPrepHoursSummary(report.teacherId, report.year, report.month, report);
+    return `<div class="remarks-box" style="background:#f0f7ff; border-color:#90caf9; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+      <div><strong>📊 סה"כ שעות הכנה מצטברות בשנת הלימודים (${prepSummary.schoolYearLabel}):</strong></div>
+      <div style="display:flex; gap:14px; flex-wrap:wrap;">
+        <span>הכנה לכנס סוכות: <strong>${prepSummary.sukkot} שעות</strong></span>
+        <span>•</span>
+        <span>הכנה לכנס חנוכה: <strong>${prepSummary.hanukkah} שעות</strong></span>
+        <span>•</span>
+        <span>הכנה לכנס פסח: <strong>${prepSummary.passover} שעות</strong></span>
+        <span>•</span>
+        <span>הכנה לקיץ: <strong>${prepSummary.summer} שעות</strong></span>
+      </div>
+    </div>`;
+  })()}
+
   ${report.supervisorRemarks ? `<div class="remarks-box"><strong>הערות מנחה מחוזי:</strong> ${report.supervisorRemarks}</div>` : ''}
   ${report.principalRemarks ? `<div class="remarks-box"><strong>הערות מנהל/ת מוסד:</strong> ${report.principalRemarks}</div>` : ''}
+  ${Array.isArray(report.attachments) && report.attachments.length > 0 ? `<div class="remarks-box" style="background:#f0f7ff; border-color:#b8daff;"><strong>📎 נספחים ואישורים שצורפו לדוח (${report.attachments.length}):</strong> ${report.attachments.map(a => `${a.name || a.original_filename || 'נספח'}${a.size ? ` (${a.size})` : ''}`).join(' • ')}</div>` : ''}
 
   <table class="pdf-table">
     <thead>
@@ -3035,7 +3467,7 @@ function generateReportPDFHtml(report) {
     </div>
     <div class="sign-box">
       <div class="sign-title">אישור מנהל/ת בית הספר</div>
-      <div class="sign-status">✓ אושר דיגיטלית</div>
+      <div class="sign-status" style="color:${report.principalApprovedAt ? '#28a745' : '#6c757d'};">${report.principalApprovedAt ? '✓ אושר דיגיטלית' : 'טרם אושר ע"י מנהל/ת (אושר ע"י מנחה)'}</div>
       <div style="color:#6c757d; font-size:8.5px;">${report.principalName || ''} (${principalApprovedDate})</div>
     </div>
     <div class="sign-box">
@@ -3075,8 +3507,154 @@ function exportReportToPDF(report) {
 }
 
 // ==========================================================================
-// 8. Helper Functions
+// 8. Helper Functions & School-Year Preparation Hours Summary
 // ==========================================================================
+function getSchoolYearStart(year, month) {
+  const y = Number(year) || new Date().getFullYear();
+  const m = Number(month) || (new Date().getMonth() + 1);
+  // שנת הלימודים מתחילה בחודש ספטמבר (9) ונמשכת עד אוגוסט (8) של השנה העוקבת
+  return m >= 9 ? y : y - 1;
+}
+
+function matchPrepEventKey(reasonStr) {
+  const r = String(reasonStr || '').trim();
+  if (!r) return null;
+  if (r === 'הכנה לסוכות' || r === 'הכנה לכנס סוכות' || r === 'כנס סוכות') return 'sukkot';
+  if (r === 'הכנה לחנוכה' || r === 'הכנה לכנס חנוכה' || r === 'כנס חנוכה') return 'hanukkah';
+  if (r === 'הכנה לפסח' || r === 'הכנה לכנס פסח' || r === 'כנס פסח') return 'passover';
+  if (r === 'הכנה לקיץ' || r === 'הכנה לכנס קיץ') return 'summer';
+  return null;
+}
+
+function getTeacherYearlyPrepHoursSummary(teacherId, refYear, refMonth, currentReportOverride = null) {
+  const schoolYearStart = getSchoolYearStart(refYear, refMonth);
+  const schoolYearEnd = schoolYearStart + 1;
+
+  const cleanId = stripInvisibleChars(String(teacherId || (currentReportOverride && currentReportOverride.teacherId) || ''));
+  let teacherReports = [];
+  if (cleanId && typeof API !== 'undefined' && typeof API.getReports === 'function') {
+    const all = API.getReports();
+    teacherReports = all.filter(r => {
+      if (!r) return false;
+      const rid = stripInvisibleChars(String(r.teacherId || r.teacher_id || ''));
+      return rid === cleanId;
+    });
+  }
+
+  // Merge or override with currentReportOverride so live edits in the open report are reflected immediately
+  const effectiveReports = [];
+  let overrideApplied = false;
+
+  for (const r of teacherReports) {
+    if (
+      currentReportOverride &&
+      ((currentReportOverride.id && r.id === currentReportOverride.id) ||
+        (Number(r.year) === Number(currentReportOverride.year) && Number(r.month) === Number(currentReportOverride.month)))
+    ) {
+      effectiveReports.push(currentReportOverride);
+      overrideApplied = true;
+    } else {
+      effectiveReports.push(r);
+    }
+  }
+
+  if (currentReportOverride && !overrideApplied) {
+    const overrideTeacherId = stripInvisibleChars(String(currentReportOverride.teacherId || currentReportOverride.teacher_id || ''));
+    if (!cleanId || !overrideTeacherId || overrideTeacherId === cleanId) {
+      effectiveReports.push(currentReportOverride);
+    }
+  }
+
+  const totals = {
+    schoolYearStart,
+    schoolYearEnd,
+    schoolYearLabel: `${schoolYearStart}–${schoolYearEnd}`,
+    sukkot: 0,
+    hanukkah: 0,
+    passover: 0,
+    summer: 0,
+    totalPrepHours: 0
+  };
+
+  for (const rep of effectiveReports) {
+    if (!rep) continue;
+    const repSchoolYear = getSchoolYearStart(rep.year, rep.month);
+    if (repSchoolYear !== schoolYearStart) continue;
+
+    const days = Array.isArray(rep.daysData) ? rep.daysData : (Array.isArray(rep.days) ? rep.days : []);
+    for (const day of days) {
+      if (!day) continue;
+
+      let r1 = day.overtimeReason1 !== undefined ? String(day.overtimeReason1 || '').trim() : '';
+      let r2 = day.overtimeReason2 !== undefined ? String(day.overtimeReason2 || '').trim() : '';
+
+      const rawCombined = String(day.overtimeReason || day.overtime_reason || '').trim();
+      if (!r1 && rawCombined) {
+        if (rawCombined.includes(' + ')) {
+          const parts = rawCombined.split(/\s*\+\s*/);
+          r1 = (parts[0] || '').trim();
+          r2 = (parts[1] || '').trim();
+        } else {
+          r1 = rawCombined;
+          r2 = '';
+        }
+      }
+
+      const hasTwoReasons = Boolean(r1 && r2);
+      if (hasTwoReasons) {
+        const h1 = Math.round(Number(day.overtimeHours1 !== undefined && day.overtimeHours1 !== '' ? day.overtimeHours1 : (day.overtimeHours || day.overtime_hours || 0)) || 0);
+        const h2 = Math.round(Number(day.overtimeHours2 || 0) || 0);
+        const k1 = matchPrepEventKey(r1);
+        const k2 = matchPrepEventKey(r2);
+        if (k1 && h1 > 0) totals[k1] += h1;
+        if (k2 && h2 > 0) totals[k2] += h2;
+      } else if (r1) {
+        const h1 = Math.round(Number(day.overtimeHours !== undefined && day.overtimeHours !== '' ? day.overtimeHours : (day.overtimeHours1 !== undefined ? day.overtimeHours1 : (day.overtime_hours || 0))) || 0);
+        const k1 = matchPrepEventKey(r1);
+        if (k1 && h1 > 0) totals[k1] += h1;
+      }
+    }
+  }
+
+  totals.totalPrepHours = totals.sukkot + totals.hanukkah + totals.passover + totals.summer;
+  return totals;
+}
+
+function renderYearlyPrepHoursBannerHtml(summary) {
+  if (!summary) return '';
+  return `
+    <div class="yearly-prep-summary-banner" style="background:linear-gradient(135deg, #f0f7ff 0%, #e6f2ff 100%); border:1px solid #b8daff; border-right:4px solid var(--primary, #0056b3); border-radius:8px; padding:10px 14px;">
+      <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+        <div style="font-weight:700; color:#0c3058; font-size:0.875rem; display:flex; align-items:center; gap:6px;">
+          <span>📊</span>
+          <span>סה"כ שעות שדווחו עד כה בשנת הלימודים (${summary.schoolYearLabel}) בהכנה לכנסים ולקיץ:</span>
+        </div>
+        <span style="font-size:0.75rem; color:#495057; background:#ffffff; padding:2px 8px; border-radius:12px; border:1px solid #dee2e6;">
+          חישוב מצטבר מספטמבר ${summary.schoolYearStart} ועד תחילת שנת הלימודים הבאה (אוגוסט ${summary.schoolYearEnd})
+        </span>
+      </div>
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(155px, 1fr)); gap:8px;">
+        <div style="background:#ffffff; border:1px solid #cfe2ff; border-radius:6px; padding:6px 10px; display:flex; align-items:center; justify-content:space-between;">
+          <span style="font-size:0.8125rem; color:#2c3e50; font-weight:600;">הכנה לכנס סוכות:</span>
+          <strong class="prep-hours-val" data-prep-event="sukkot" style="font-size:0.95rem; color:#0056b3;">${summary.sukkot} שעות</strong>
+        </div>
+        <div style="background:#ffffff; border:1px solid #cfe2ff; border-radius:6px; padding:6px 10px; display:flex; align-items:center; justify-content:space-between;">
+          <span style="font-size:0.8125rem; color:#2c3e50; font-weight:600;">הכנה לכנס חנוכה:</span>
+          <strong class="prep-hours-val" data-prep-event="hanukkah" style="font-size:0.95rem; color:#0056b3;">${summary.hanukkah} שעות</strong>
+        </div>
+        <div style="background:#ffffff; border:1px solid #cfe2ff; border-radius:6px; padding:6px 10px; display:flex; align-items:center; justify-content:space-between;">
+          <span style="font-size:0.8125rem; color:#2c3e50; font-weight:600;">הכנה לכנס פסח:</span>
+          <strong class="prep-hours-val" data-prep-event="passover" style="font-size:0.95rem; color:#0056b3;">${summary.passover} שעות</strong>
+        </div>
+        <div style="background:#ffffff; border:1px solid #cfe2ff; border-radius:6px; padding:6px 10px; display:flex; align-items:center; justify-content:space-between;">
+          <span style="font-size:0.8125rem; color:#2c3e50; font-weight:600;">הכנה לקיץ:</span>
+          <strong class="prep-hours-val" data-prep-event="summer" style="font-size:0.95rem; color:#0056b3;">${summary.summer} שעות</strong>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function formatDateTime(d) {
   const date = typeof d === 'string' ? new Date(d) : d;
   const day = String(date.getDate()).padStart(2, '0');
@@ -3105,6 +3683,13 @@ function generateMockHash(report) {
 
 // Ensure global accessibility
 window.API = API;
+API.getSchoolYearStart = getSchoolYearStart;
+API.getTeacherYearlyPrepHoursSummary = getTeacherYearlyPrepHoursSummary;
+API.renderYearlyPrepHoursBannerHtml = renderYearlyPrepHoursBannerHtml;
+window.getSchoolYearStart = getSchoolYearStart;
+window.getTeacherYearlyPrepHoursSummary = getTeacherYearlyPrepHoursSummary;
+window.renderYearlyPrepHoursBannerHtml = renderYearlyPrepHoursBannerHtml;
+window.openReportAttachment = (reportId, attIndexOrId) => API.openReportAttachment(reportId, attIndexOrId);
 window.openModal = openModal;
 window.closeModal = closeModal;
 window.showToast = showToast;

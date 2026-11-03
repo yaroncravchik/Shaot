@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
 const { db } = require('../db/database');
+const { FirestoreDB } = require('../db/firestore-db');
 
 const uploadDir = path.join(os.tmpdir(), 'shalah_uploads');
 try {
@@ -50,78 +51,99 @@ try {
 
 /**
  * POST /api/upload/:reportId
- * Upload an attachment
+ * Upload an attachment (supports JSON base64 payload and multipart/form-data)
  */
-router.post('/:reportId', (req, res) => {
-  if (!multer) {
-    return res.status(500).json({ success: false, error: 'רכיב העלאת קבצים (multer) אינו מותקן.' });
-  }
+router.post('/:reportId', async (req, res) => {
+  try {
+    const { reportId } = req.params;
 
-  uploadMiddleware(req, res, err => {
-    if (err) {
-      return res.status(400).json({ success: false, error: err.message || 'שגיאה בהעלאת הקובץ.' });
-    }
-
-    try {
-      const { reportId } = req.params;
-      const file = req.file;
-
-      if (!file) {
-        return res.status(400).json({ success: false, error: 'לא נבחר קובץ להעלאה.' });
-      }
-
-      const report = db.prepare('SELECT * FROM reports WHERE id = ?').get(reportId);
-      if (!report) {
-        if (file.path && fs.existsSync(file.path)) fs.unlinkSync(file.path);
-        return res.status(404).json({ success: false, error: 'דוח לא נמצא.' });
-      }
-
-      const attachmentId = `att_${crypto.randomUUID()}`;
-      const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
-
-      db.prepare(`
-        INSERT INTO report_attachments (
-          id, report_id, original_filename, stored_filename, file_path, file_size, mime_type, uploaded_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        attachmentId,
-        reportId,
-        file.originalname,
-        file.filename,
-        file.path,
-        file.size,
-        file.mimetype,
-        now
-      );
+    // 1. JSON payload with dataUrl or base64Data (preferred for Cloud Functions v2)
+    if (req.body && (req.body.dataUrl || req.body.base64Data)) {
+      const savedMeta = await FirestoreDB.saveAttachmentFile(reportId, {
+        id: req.body.id,
+        name: req.body.name || req.body.original_filename || 'נספח',
+        type: req.body.type || req.body.mime_type || 'application/pdf',
+        size: req.body.size,
+        sizeBytes: req.body.sizeBytes || req.body.file_size,
+        uploadDate: req.body.uploadDate,
+        dataUrl: req.body.dataUrl,
+        base64Data: req.body.base64Data
+      }, true);
 
       return res.json({
         success: true,
-        message: 'הקובץ הועלה בהצלחה.',
-        attachment: {
-          id: attachmentId,
-          original_filename: file.originalname,
-          stored_filename: file.filename,
-          file_size: file.size,
-          mime_type: file.mimetype,
-          uploaded_at: now
-        }
+        message: 'הקובץ הועלה ונשמר בהצלחה.',
+        attachment: savedMeta
       });
-    } catch (innerErr) {
-      console.error('Save attachment error:', innerErr);
-      return res.status(500).json({ success: false, error: 'שגיאה בשמירת נתוני הקובץ.' });
     }
-  });
+
+    // 2. Fallback to multipart/form-data via multer
+    if (!multer) {
+      return res.status(400).json({ success: false, error: 'לא התקבלו נתוני קובץ להעלאה.' });
+    }
+
+    uploadMiddleware(req, res, async err => {
+      if (err) {
+        return res.status(400).json({ success: false, error: err.message || 'שגיאה בהעלאת הקובץ.' });
+      }
+
+      try {
+        const file = req.file;
+        if (!file) {
+          return res.status(400).json({ success: false, error: 'לא נבחר קובץ להעלאה.' });
+        }
+
+        const fileBuffer = fs.readFileSync(file.path);
+        const savedMeta = await FirestoreDB.saveAttachmentFile(reportId, {
+          name: file.originalname,
+          type: file.mimetype,
+          sizeBytes: file.size,
+          buffer: fileBuffer
+        }, true);
+
+        if (file.path && fs.existsSync(file.path)) {
+          try { fs.unlinkSync(file.path); } catch (e) {}
+        }
+
+        return res.json({
+          success: true,
+          message: 'הקובץ הועלה ונשמר בהצלחה.',
+          attachment: savedMeta
+        });
+      } catch (innerErr) {
+        console.error('Save attachment error:', innerErr);
+        return res.status(500).json({ success: false, error: 'שגיאה בשמירת נתוני הקובץ.' });
+      }
+    });
+  } catch (err) {
+    console.error('Upload route error:', err);
+    return res.status(500).json({ success: false, error: 'שגיאה בהעלאת הקובץ: ' + err.message });
+  }
 });
 
 /**
  * GET /api/upload/:fileId
- * Download / View an attachment
+ * Download / View an attachment from Cloud Firestore (or local fallback)
  */
-router.get('/:fileId', (req, res) => {
+router.get('/:fileId', async (req, res) => {
   try {
     const { fileId } = req.params;
 
-    const attachment = db.prepare('SELECT * FROM report_attachments WHERE id = ?').get(fileId);
+    // 1. Check Cloud Firestore report_attachments first
+    if (FirestoreDB && typeof FirestoreDB.getAttachmentFile === 'function') {
+      const fsAtt = await FirestoreDB.getAttachmentFile(fileId);
+      if (fsAtt && fsAtt.buffer && fsAtt.buffer.length > 0) {
+        const mimeType = fsAtt.mime_type || fsAtt.type || 'application/octet-stream';
+        const fileName = fsAtt.original_filename || fsAtt.name || 'attachment';
+        res.setHeader('Content-Type', mimeType);
+        res.setHeader('Content-Length', fsAtt.buffer.length);
+        res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+        return res.send(fsAtt.buffer);
+      }
+    }
+
+    // 2. Fallback to local database if present
+    const attachment = db ? db.prepare('SELECT * FROM report_attachments WHERE id = ?').get(fileId) : null;
     if (!attachment) {
       return res.status(404).json({ success: false, error: 'קובץ לא נמצא.' });
     }
@@ -132,7 +154,7 @@ router.get('/:fileId', (req, res) => {
     }
 
     res.setHeader('Content-Type', attachment.mime_type || 'application/octet-stream');
-    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(attachment.original_filename)}"`);
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(attachment.original_filename)}`);
     return res.sendFile(filePath);
   } catch (err) {
     console.error('Get attachment error:', err);

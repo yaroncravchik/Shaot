@@ -16,7 +16,7 @@ async function runTests() {
     { label: '9. Last 4 digits of phone when phone field in DB is empty: 502472002 / 2002', user: '502472002', pass: '2002', expectUser: '502472002' },
     { label: '10. Supervisor by name: דודו זינגר / 1234', user: 'דודו זינגר', pass: '1234', expectUser: 'דודו' },
     { label: '11. Supervisor by short ID: דודו / 1234', user: 'דודו', pass: '1234', expectUser: 'דודו' },
-    { label: '12. Supervisor by phone: 054-7500384 / 1234', user: '054-7500384', pass: '1234', expectUser: 'דודו' },
+    { label: '12. Supervisor by phone when username is דודו (must be rejected): 054-7500384 / 1234', user: '054-7500384', pass: '1234', expectUser: null },
     { label: '13. Admin by name: רונן / 1234', user: 'רונן', pass: '1234', expectUser: 'רונן' },
     { label: '14. Master admin: admin / Yaron111', user: 'admin', pass: 'Yaron111', expectUser: 'admin' },
     { label: '15. Teacher with default password: 012345678 / 1234', user: '012345678', pass: '1234', expectUser: '012345678' },
@@ -31,7 +31,15 @@ async function runTests() {
   for (const tc of testCases) {
     try {
       const u = await FirestoreDB.getUserByCredentials(tc.user, tc.pass);
-      if (u && (String(u.id) === String(tc.expectUser) || String(u.username) === String(tc.expectUser) || String(u.id_number) === String(tc.expectUser))) {
+      if (tc.expectUser === null) {
+        if (!u) {
+          console.log(`✅ PASS: ${tc.label}`);
+          passed++;
+        } else {
+          console.log(`❌ FAIL: ${tc.label} (Expected null, got: ${u.id} (${u.name}))`);
+          failed++;
+        }
+      } else if (u && (String(u.id) === String(tc.expectUser) || String(u.username) === String(tc.expectUser) || String(u.id_number) === String(tc.expectUser))) {
         console.log(`✅ PASS: ${tc.label}`);
         passed++;
       } else {

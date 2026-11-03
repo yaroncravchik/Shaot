@@ -421,16 +421,26 @@ router.get('/export/master', async (req, res) => {
 
 /**
  * GET /api/admin/supervisors
- * List all district supervisors
+ * List all district supervisors (optionally filtered by district)
  */
 router.get('/supervisors', (req, res) => {
   try {
-    const supervisors = db.prepare(`
+    const { district } = req.query;
+    const cleanDist = district ? String(district).trim().replace(/^מחוז\s+/, '') : '';
+
+    let sql = `
       SELECT id, full_name, id_number, phone, email, district
       FROM users
       WHERE role = 'supervisor'
-      ORDER BY full_name ASC
-    `).all();
+    `;
+    const params = [];
+    if (cleanDist && cleanDist !== 'ארצי') {
+      sql += ' AND (district = ? OR district = ?)';
+      params.push(cleanDist, `מחוז ${cleanDist}`);
+    }
+    sql += ' ORDER BY full_name ASC';
+
+    const supervisors = db.prepare(sql).all(params);
 
     return res.json({ success: true, supervisors });
   } catch (err) {
@@ -441,11 +451,14 @@ router.get('/supervisors', (req, res) => {
 
 /**
  * GET /api/admin/users
- * List all teachers and supervisors in the district
+ * List all teachers and supervisors in the district (optionally filtered by district)
  */
 router.get('/users', (req, res) => {
   try {
-    const users = db.prepare(`
+    const { district } = req.query;
+    const cleanDist = district ? String(district).trim().replace(/^מחוז\s+/, '') : '';
+
+    let sql = `
       SELECT
         u.id, u.role, u.id_number, u.phone, u.full_name, u.email,
         u.school_code, u.school_name, u.district, u.municipality,
@@ -454,10 +467,19 @@ router.get('/users', (req, res) => {
         u.created_at
       FROM users u
       WHERE u.role IN ('teacher', 'supervisor')
+    `;
+    const params = [];
+    if (cleanDist && cleanDist !== 'ארצי') {
+      sql += ' AND (u.district = ? OR u.district = ?)';
+      params.push(cleanDist, `מחוז ${cleanDist}`);
+    }
+    sql += `
       ORDER BY
         CASE u.role WHEN 'supervisor' THEN 1 ELSE 2 END,
         u.full_name ASC
-    `).all();
+    `;
+
+    const users = db.prepare(sql).all(params);
 
     return res.json({ success: true, users });
   } catch (err) {

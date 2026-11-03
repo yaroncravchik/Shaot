@@ -133,7 +133,8 @@ const FirestoreDB = {
 
     // Build candidate identifiers (handling leading zero, dashes, parens, international code, casing)
     const cleanIdPlain = cleanId.replace(/[-\s]/g, '');
-    const cleanDigits = cleanId.replace(/\D/g, '');
+    const isNumericOrPhoneInput = /^[\d\s\-+()]+$/.test(cleanId);
+    const cleanDigits = isNumericOrPhoneInput ? cleanId.replace(/\D/g, '') : '';
     const idCandidates = new Set([
       cleanId,
       cleanIdPlain,
@@ -156,42 +157,48 @@ const FirestoreDB = {
       }
     }
 
+    // Helper: verify that a matched user record actually matches its defined username (not a different phone/stale id_number)
+    const matchesDefinedUsername = (u) => {
+      if (!u) return false;
+      const uDocId = stripInvisibleChars(String(u.id || '')).trim();
+      const uUsername = stripInvisibleChars(String(u.username || '')).trim();
+      const definedUsername = uUsername || uDocId;
+      if (!definedUsername) return true;
+      const definedLower = definedUsername.toLowerCase();
+      const definedPlain = definedUsername.replace(/[-\s]/g, '');
+      const definedPlainLower = definedPlain.toLowerCase();
+      return (
+        idCandidates.has(definedUsername) ||
+        idCandidates.has(definedLower) ||
+        idCandidates.has(definedPlain) ||
+        idCandidates.has(definedPlainLower)
+      );
+    };
+
     // 1. Check doc ID directly for all candidate IDs
     for (const cand of idCandidates) {
       if (!cand) continue;
       const directDoc = await db.collection(USERS_COL).doc(cand).get();
       if (directDoc.exists) {
         const u = { id: directDoc.id, ...directDoc.data() };
-        if (matchesPassword(u)) return u;
+        if (matchesDefinedUsername(u) && matchesPassword(u)) return u;
       }
     }
 
-    // 2. Query indexed fields for each candidate ID
+    // 2. Query indexed fields for each candidate ID (username and id_number only if matching defined username)
     for (const cand of idCandidates) {
       if (!cand) continue;
       // username
       let snap = await db.collection(USERS_COL).where('username', '==', cand).limit(1).get();
       if (!snap.empty) {
         const u = { id: snap.docs[0].id, ...snap.docs[0].data() };
-        if (matchesPassword(u)) return u;
+        if (matchesDefinedUsername(u) && matchesPassword(u)) return u;
       }
-      // id_number
+      // id_number (only if user does not have a different username set)
       snap = await db.collection(USERS_COL).where('id_number', '==', cand).limit(1).get();
       if (!snap.empty) {
         const u = { id: snap.docs[0].id, ...snap.docs[0].data() };
-        if (matchesPassword(u)) return u;
-      }
-      // phone
-      snap = await db.collection(USERS_COL).where('phone', '==', cand).limit(1).get();
-      if (!snap.empty) {
-        const u = { id: snap.docs[0].id, ...snap.docs[0].data() };
-        if (matchesPassword(u)) return u;
-      }
-      // email
-      snap = await db.collection(USERS_COL).where('email', '==', cand).limit(1).get();
-      if (!snap.empty) {
-        const u = { id: snap.docs[0].id, ...snap.docs[0].data() };
-        if (matchesPassword(u)) return u;
+        if (matchesDefinedUsername(u) && matchesPassword(u)) return u;
       }
     }
 
@@ -216,34 +223,34 @@ const FirestoreDB = {
       }
     }
 
-    // 4. Memory fallback scan across all users in collection (handles whitespace, parenthesized nicknames, partial name, unindexed fields)
+    // 4. Memory fallback scan across all users in collection (handles whitespace, parenthesized nicknames, partial name, case-insensitive username)
     try {
       const allUsers = await this.getAllUsers();
       for (const u of allUsers) {
         const uName = stripInvisibleChars(String(u.name || ''));
         const uFullName = stripInvisibleChars(String(u.full_name || ''));
         const uDocId = stripInvisibleChars(String(u.id || '')).trim();
-        const uDocIdLower = uDocId.toLowerCase();
-        const uDocIdPlain = uDocId.replace(/[-\s]/g, '');
         const uUsername = stripInvisibleChars(String(u.username || '')).trim();
-        const uUsernameLower = uUsername.toLowerCase();
         const uIdNum = stripInvisibleChars(String(u.id_number || '')).replace(/[-\s]/g, '');
         const uPhone = stripInvisibleChars(String(u.phone || '')).replace(/[-\s]/g, '');
-        const uEmail = stripInvisibleChars(String(u.email || '')).toLowerCase();
 
-        // Effective phone check
-        const uEffectivePhone = uPhone || (uIdNum.length === 9 && uIdNum.startsWith('5') ? '0' + uIdNum : '');
+        const definedUsername = uUsername || uDocId;
+        const definedLower = definedUsername.toLowerCase();
+        const definedPlain = definedUsername.replace(/[-\s]/g, '');
+        const definedPlainLower = definedPlain.toLowerCase();
 
-        const matchId = 
-          idCandidates.has(uDocId) ||
-          idCandidates.has(uDocIdLower) ||
-          idCandidates.has(uDocIdPlain) ||
-          (uUsername && idCandidates.has(uUsername)) ||
-          (uUsernameLower && idCandidates.has(uUsernameLower)) ||
-          (uIdNum && idCandidates.has(uIdNum)) ||
-          (uPhone && idCandidates.has(uPhone)) ||
-          (uEffectivePhone && idCandidates.has(uEffectivePhone)) ||
-          (uEmail && uEmail === cleanId.toLowerCase());
+        // Only match against the defined username (or fallback to id_number/phone ONLY if no username/id is defined)
+        const matchId = definedUsername
+          ? (
+              idCandidates.has(definedUsername) ||
+              idCandidates.has(definedLower) ||
+              idCandidates.has(definedPlain) ||
+              idCandidates.has(definedPlainLower)
+            )
+          : (
+              (uIdNum && idCandidates.has(uIdNum)) ||
+              (uPhone && idCandidates.has(uPhone))
+            );
 
         // Name matching: test raw, stripped parentheses, nickname extraction, and word containment
         const testNames = [uName, uFullName];
@@ -259,6 +266,11 @@ const FirestoreDB = {
         if (uFullName.includes('(')) {
           testNames.push(uFullName.replace(/\(.*?\)/g, '').replace(/\s+/g, ' ').trim());
           testNames.push(uFullName.replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim());
+          const parenMatch = uFullName.match(/\((.*?)\)/);
+          if (parenMatch && parenMatch[1]) {
+            testNames.push(uFullName.replace(/\b\S+\s*\(/, parenMatch[1] + ' (').replace(/\(.*?\)/g, '').replace(/\s+/g, ' ').trim());
+            testNames.push(parenMatch[1].trim());
+          }
         }
 
         const inputWords = cleanId.split(' ').filter(w => w.length > 0);
@@ -342,16 +354,17 @@ const FirestoreDB = {
   },
 
   async saveUser(user) {
-    const rawId = String(user.id || user.username || user.id_number || '');
+    const rawId = String(user.username || user.id || user.id_number || '');
     const userId = stripInvisibleChars(rawId);
     if (!userId) throw new Error('Missing user ID');
 
-    const usernameVal = stripInvisibleChars(String(user.username || user.id || user.id_number || ''));
+    const usernameVal = stripInvisibleChars(String(user.username || userId));
+    const effectiveIdNum = usernameVal || userId;
 
     const cleanUser = {
       ...user,
       id: userId,
-      id_number: stripInvisibleChars(String(user.id_number || userId)),
+      id_number: effectiveIdNum,
       username: usernameVal || userId,
       name: stripInvisibleChars(String(user.name || user.full_name || '')),
       full_name: stripInvisibleChars(String(user.full_name || user.name || '')),
@@ -360,6 +373,8 @@ const FirestoreDB = {
       role: user.role || 'teacher',
       updated_at: admin.firestore.FieldValue.serverTimestamp()
     };
+    delete cleanUser.oldId;
+    delete cleanUser.newId;
 
     await db.collection(USERS_COL).doc(userId).set(cleanUser, { merge: true });
     return this.getUserById(userId);
@@ -371,16 +386,16 @@ const FirestoreDB = {
     const saved = [];
 
     for (const u of usersArray) {
-      const rawId = String(u.id || u.username || u.id_number || '');
+      const rawId = String(u.username || u.id || u.id_number || '');
       const userId = stripInvisibleChars(rawId);
       if (!userId) continue;
 
-      const usernameVal = stripInvisibleChars(String(u.username || u.id || u.id_number || ''));
+      const usernameVal = stripInvisibleChars(String(u.username || userId));
       const ref = db.collection(USERS_COL).doc(userId);
       const cleanUser = {
         ...u,
         id: userId,
-        id_number: stripInvisibleChars(String(u.id_number || userId)),
+        id_number: usernameVal || userId,
         username: usernameVal || userId,
         name: stripInvisibleChars(String(u.name || u.full_name || '')),
         full_name: stripInvisibleChars(String(u.full_name || u.name || '')),
@@ -399,15 +414,18 @@ const FirestoreDB = {
   },
 
   async cascadeTeacherIdChange(oldId, newId, newName = null) {
-    if (!oldId || !newId || oldId === newId) return;
+    if (!oldId) return;
     try {
       const snap = await db.collection(REPORTS_COL).where('teacherId', '==', oldId).get();
       if (!snap.empty) {
         const batch = db.batch();
         snap.docs.forEach(doc => {
-          const updateObj = { teacherId: newId };
+          const updateObj = {};
+          if (newId && newId !== oldId) updateObj.teacherId = newId;
           if (newName) updateObj.teacherName = newName;
-          batch.update(doc.ref, updateObj);
+          if (Object.keys(updateObj).length > 0) {
+            batch.update(doc.ref, updateObj);
+          }
         });
         await batch.commit();
       }
@@ -418,13 +436,51 @@ const FirestoreDB = {
 
   async deleteUser(userId) {
     if (!userId) return false;
-    await db.collection(USERS_COL).doc(String(userId).trim()).delete();
+    const rawId = String(userId).trim();
+    const cleanId = stripInvisibleChars(rawId);
+    const candidates = new Set([rawId, cleanId].filter(Boolean));
+
+    // Also include leading-zero / stripped-zero variants for numeric IDs
+    const digits = cleanId.replace(/[-\s]/g, '');
+    if (/^\d+$/.test(digits)) {
+      candidates.add(digits);
+      if (digits.startsWith('0')) {
+        candidates.add(digits.slice(1));
+      } else if (digits.length === 9 && digits.startsWith('5')) {
+        candidates.add('0' + digits);
+      }
+    }
+
+    // 1. Delete direct document IDs
+    for (const cand of candidates) {
+      await db.collection(USERS_COL).doc(cand).delete().catch(() => {});
+    }
+
+    // 2. Also delete any documents matching id, username, or id_number fields
+    const fields = ['id', 'username', 'id_number'];
+    for (const cand of candidates) {
+      for (const field of fields) {
+        try {
+          const snap = await db.collection(USERS_COL).where(field, '==', cand).get();
+          if (!snap.empty) {
+            const batch = db.batch();
+            snap.docs.forEach(d => batch.delete(d.ref));
+            await batch.commit();
+          }
+        } catch (e) {
+          // Ignore query error
+        }
+      }
+    }
     return true;
   },
 
   async getAllUsers() {
     const snapshot = await db.collection(USERS_COL).get();
-    return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    return snapshot.docs.map(doc => {
+      const data = doc.data();
+      return { ...data, id: data.id || doc.id, docId: doc.id };
+    });
   },
 
   // === Report Operations ===
@@ -473,6 +529,28 @@ const FirestoreDB = {
       ...report,
       updated_at: admin.firestore.FieldValue.serverTimestamp()
     };
+
+    if (Array.isArray(dataToSave.attachments)) {
+      const processedAttachments = [];
+      for (const att of dataToSave.attachments) {
+        if (!att) continue;
+        if (att.dataUrl || att.base64Data) {
+          const savedMeta = await this.saveAttachmentFile(reportId, att, false);
+          processedAttachments.push(savedMeta);
+        } else {
+          const attId = att.id || '';
+          const cleanAtt = { ...att };
+          delete cleanAtt.dataUrl;
+          delete cleanAtt.base64Data;
+          if (attId && !cleanAtt.url) {
+            cleanAtt.url = `/api/upload/${attId}`;
+          }
+          processedAttachments.push(cleanAtt);
+        }
+      }
+      dataToSave.attachments = processedAttachments;
+    }
+
     await db.collection(REPORTS_COL).doc(reportId).set(dataToSave, { merge: true });
     return this.getReportById(reportId);
   },
@@ -494,6 +572,25 @@ const FirestoreDB = {
           id: reportId,
           updated_at: admin.firestore.FieldValue.serverTimestamp()
         };
+        if (Array.isArray(cleanReport.attachments)) {
+          const processedAttachments = [];
+          for (const att of cleanReport.attachments) {
+            if (!att) continue;
+            if (att.dataUrl || att.base64Data) {
+              const savedMeta = await this.saveAttachmentFile(reportId, att, false);
+              processedAttachments.push(savedMeta);
+            } else {
+              const cleanAtt = { ...att };
+              delete cleanAtt.dataUrl;
+              delete cleanAtt.base64Data;
+              if (cleanAtt.id && !cleanAtt.url) {
+                cleanAtt.url = `/api/upload/${cleanAtt.id}`;
+              }
+              processedAttachments.push(cleanAtt);
+            }
+          }
+          cleanReport.attachments = processedAttachments;
+        }
         batch.set(ref, cleanReport, { merge: true });
         saved.push({ id: reportId, ...cleanReport });
       }
@@ -520,17 +617,141 @@ const FirestoreDB = {
     });
   },
 
-  async addAttachment(reportId, attachmentData) {
-    const reportRef = db.collection(REPORTS_COL).doc(String(reportId));
-    const att = {
-      ...attachmentData,
-      id: `att_${Date.now()}`,
-      uploadedAt: new Date().toISOString()
+  async saveAttachmentFile(reportId, attachmentData, updateReportDoc = true) {
+    const attId = String(attachmentData.id || `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`).trim();
+    let base64Str = '';
+    let detectedMime = attachmentData.type || attachmentData.mime_type || 'application/pdf';
+
+    if (attachmentData.dataUrl && typeof attachmentData.dataUrl === 'string') {
+      const match = attachmentData.dataUrl.match(/^data:([^;]+);base64,(.+)$/s);
+      if (match) {
+        detectedMime = match[1] || detectedMime;
+        base64Str = match[2];
+      } else {
+        base64Str = attachmentData.dataUrl.replace(/^data:.*,/, '');
+      }
+    } else if (attachmentData.base64Data && typeof attachmentData.base64Data === 'string') {
+      base64Str = attachmentData.base64Data.replace(/^data:.*,/, '');
+    } else if (Buffer.isBuffer(attachmentData.buffer)) {
+      base64Str = attachmentData.buffer.toString('base64');
+    }
+
+    const nowIso = new Date().toISOString();
+    const uploadDateStr = attachmentData.uploadDate || nowIso.slice(0, 10);
+    const fileName = attachmentData.name || attachmentData.original_filename || 'נספח';
+    const sizeBytes = attachmentData.sizeBytes || attachmentData.file_size || (base64Str ? Math.floor(base64Str.length * 0.75) : 0);
+    const sizeStr = attachmentData.size || (sizeBytes > 1024 * 1024
+      ? `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+      : `${Math.max(1, Math.round(sizeBytes / 1024))} KB`);
+
+    const meta = {
+      id: attId,
+      reportId: String(reportId || ''),
+      name: fileName,
+      original_filename: fileName,
+      size: sizeStr,
+      file_size: sizeBytes,
+      type: detectedMime,
+      mime_type: detectedMime,
+      uploadDate: uploadDateStr,
+      uploaded_at: nowIso,
+      url: `/api/upload/${attId}`
     };
-    await reportRef.update({
-      attachments: admin.firestore.FieldValue.arrayUnion(att)
-    });
-    return att;
+
+    const CHUNK_SIZE = 650000; // ~650KB per Firestore document (well below 1MiB limit)
+    const attDocRef = db.collection('report_attachments').doc(attId);
+
+    if (base64Str.length <= CHUNK_SIZE) {
+      await attDocRef.set({
+        ...meta,
+        chunkCount: 0,
+        base64Data: base64Str,
+        updated_at: admin.firestore.FieldValue.serverTimestamp()
+      });
+    } else {
+      const chunks = [];
+      for (let i = 0; i < base64Str.length; i += CHUNK_SIZE) {
+        chunks.push(base64Str.slice(i, i + CHUNK_SIZE));
+      }
+      await attDocRef.set({
+        ...meta,
+        chunkCount: chunks.length,
+        base64Data: '',
+        updated_at: admin.firestore.FieldValue.serverTimestamp()
+      });
+      for (let idx = 0; idx < chunks.length; idx++) {
+        await attDocRef.collection('chunks').doc(String(idx)).set({
+          index: idx,
+          data: chunks[idx]
+        });
+      }
+    }
+
+    if (updateReportDoc && reportId) {
+      try {
+        const repRef = db.collection(REPORTS_COL).doc(String(reportId));
+        const repSnap = await repRef.get();
+        if (repSnap.exists) {
+          const repData = repSnap.data() || {};
+          const existingList = Array.isArray(repData.attachments) ? repData.attachments : [];
+          const existingIdx = existingList.findIndex(a => a && a.id === attId);
+          if (existingIdx >= 0) {
+            existingList[existingIdx] = meta;
+          } else {
+            existingList.push(meta);
+          }
+          await repRef.set({ attachments: existingList, updated_at: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+        }
+      } catch (e) {
+        console.warn('Could not append attachment meta to report doc:', e.message);
+      }
+    }
+
+    return meta;
+  },
+
+  async getAttachmentFile(fileId) {
+    if (!fileId) return null;
+    const attDocRef = db.collection('report_attachments').doc(String(fileId).trim());
+    const snap = await attDocRef.get();
+    if (!snap.exists) return null;
+
+    const data = snap.data() || {};
+    let base64Str = data.base64Data || '';
+
+    if (data.chunkCount && data.chunkCount > 0) {
+      const chunksSnap = await attDocRef.collection('chunks').get();
+      const sortedChunks = chunksSnap.docs
+        .map(d => d.data())
+        .sort((a, b) => (a.index || 0) - (b.index || 0));
+      base64Str = sortedChunks.map(c => c.data || '').join('');
+    }
+
+    const buffer = base64Str ? Buffer.from(base64Str, 'base64') : Buffer.alloc(0);
+    return {
+      ...data,
+      id: snap.id,
+      buffer
+    };
+  },
+
+  async deleteAttachmentFile(fileId) {
+    if (!fileId) return false;
+    const attDocRef = db.collection('report_attachments').doc(String(fileId).trim());
+    try {
+      const chunksSnap = await attDocRef.collection('chunks').get();
+      if (!chunksSnap.empty) {
+        const batch = db.batch();
+        chunksSnap.docs.forEach(d => batch.delete(d.ref));
+        await batch.commit();
+      }
+    } catch (e) {}
+    await attDocRef.delete().catch(() => {});
+    return true;
+  },
+
+  async addAttachment(reportId, attachmentData) {
+    return this.saveAttachmentFile(reportId, attachmentData, true);
   }
 };
 

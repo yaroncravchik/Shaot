@@ -97,15 +97,25 @@ router.put('/:id', async (req, res) => {
     const { id } = req.params;
     const body = req.body || {};
     const newUsername = String(body.username || body.newId || body.id || id).trim();
+    const oldId = String(body.oldId || id).trim();
 
     let updated;
-    if (newUsername && newUsername !== id) {
-      // Username/ID changed: save under newUsername, delete old doc id
-      updated = await FirestoreDB.saveUser({ ...body, id: newUsername, username: newUsername });
-      await FirestoreDB.deleteUser(id);
-      await FirestoreDB.cascadeTeacherIdChange(id, newUsername, body.name || body.full_name);
+    if (newUsername && (newUsername !== id || (oldId && oldId !== newUsername))) {
+      // Username/ID changed: save under newUsername, delete old doc id(s)
+      updated = await FirestoreDB.saveUser({ ...body, id: newUsername, username: newUsername, id_number: newUsername, oldId });
+      if (id !== newUsername) {
+        await FirestoreDB.deleteUser(id);
+        await FirestoreDB.cascadeTeacherIdChange(id, newUsername, body.name || body.full_name);
+      }
+      if (oldId && oldId !== newUsername && oldId !== id) {
+        await FirestoreDB.deleteUser(oldId);
+        await FirestoreDB.cascadeTeacherIdChange(oldId, newUsername, body.name || body.full_name);
+      }
     } else {
-      updated = await FirestoreDB.saveUser({ ...body, id, username: newUsername || id });
+      updated = await FirestoreDB.saveUser({ ...body, id, username: newUsername || id, id_number: newUsername || id });
+      if (body.name || body.full_name) {
+        await FirestoreDB.cascadeTeacherIdChange(id, id, body.name || body.full_name);
+      }
     }
 
     return res.json({

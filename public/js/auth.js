@@ -67,19 +67,23 @@ const Auth = {
           }
         } else if (res.status === 401 || res.status === 400) {
           const data = await res.json().catch(() => ({}));
-          lastBackendError = data.error || null;
-          console.warn('Backend login rejected, checking local storage cache...', data.error);
+          lastBackendError = data.error || 'פרטי ההזדהות שגויים. נא לפנות למנחה המחוזי.';
         }
       }
     } catch (fetchErr) {
       console.warn('Backend login unavailable, checking local storage cache...', fetchErr);
     }
 
-    // 2. Fallback to local storage
+    if (lastBackendError) {
+      throw new Error(lastBackendError);
+    }
+
+    // 2. Fallback to local storage (only when backend is unreachable / offline)
     const users = API.getUsers();
     const cleanIdPlain = cleanUsername.replace(/[-\s]/g, '');
     const cleanPassPlain = cleanPassword.replace(/[-\s]/g, '');
-    const cleanDigits = cleanUsername.replace(/\D/g, '');
+    const isNumericOrPhoneInput = /^[\d\s\-+()]+$/.test(cleanUsername);
+    const cleanDigits = isNumericOrPhoneInput ? cleanUsername.replace(/\D/g, '') : '';
     const idCandidates = new Set([
       cleanUsername,
       cleanIdPlain,
@@ -114,15 +118,23 @@ const Auth = {
 
       const uEffectivePhone = uPhone || (uId.length === 9 && uId.startsWith('5') ? '0' + uId : '');
 
-      const matchId = (
-        idCandidates.has(uId) ||
-        (uId && idCandidates.has(uId.toLowerCase())) ||
-        (uUsername && idCandidates.has(uUsername)) ||
-        (uUsername && idCandidates.has(uUsername.toLowerCase())) ||
-        (uIdNum && idCandidates.has(uIdNum)) ||
-        (uPhone && idCandidates.has(uPhone)) ||
-        (uEffectivePhone && idCandidates.has(uEffectivePhone))
-      );
+      const definedUsername = uUsername || uId;
+      const definedLower = definedUsername.toLowerCase();
+      const definedPlain = definedUsername.replace(/[-\s]/g, '');
+      const definedPlainLower = definedPlain.toLowerCase();
+
+      const matchId = definedUsername
+        ? (
+            idCandidates.has(definedUsername) ||
+            idCandidates.has(definedLower) ||
+            idCandidates.has(definedPlain) ||
+            idCandidates.has(definedPlainLower)
+          )
+        : (
+            (uIdNum && idCandidates.has(uIdNum)) ||
+            (uPhone && idCandidates.has(uPhone)) ||
+            (uEffectivePhone && idCandidates.has(uEffectivePhone))
+          );
 
       // Name variations
       const testNames = [uName, uFullName];
@@ -337,7 +349,7 @@ const Auth = {
       teacher: 'מורה של"ח',
       principal: 'מנהל/ת בית ספר',
       supervisor: 'מנחה מחוזי',
-      admin: 'ממונה מחוזי (רונן - מרכז)',
+      admin: 'ממונה מחוזי',
       site_admin: 'מנהל אתר ראשי',
       superadmin: 'מנהל אתר',
       guest: 'הזדהות'

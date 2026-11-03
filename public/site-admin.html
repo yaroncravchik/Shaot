@@ -11,8 +11,8 @@
   <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
   
   <!-- Stylesheets -->
-  <link rel="stylesheet" href="css/style.css?v=1791755000000">
-  <link rel="stylesheet" href="css/components.css?v=1791755000000">
+  <link rel="stylesheet" href="css/style.css?v=1794500000000">
+  <link rel="stylesheet" href="css/components.css?v=1794500000000">
 
   <style>
     .tab-btn {
@@ -70,6 +70,22 @@
       border: 1px solid #ffab91;
       font-weight: 800;
     }
+    .table-container {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    .sticky-actions-col {
+      position: sticky;
+      left: 0;
+      background: #ffffff;
+      z-index: 2;
+      box-shadow: 2px 0 6px rgba(0, 0, 0, 0.06);
+    }
+    thead .sticky-actions-col {
+      background: var(--surface-container-high, #f0f9fa);
+      z-index: 3;
+    }
   </style>
 </head>
 <body>
@@ -106,6 +122,9 @@
       </div>
 
       <div class="profile-actions flex items-center gap-xs flex-wrap">
+        <button type="button" class="btn btn-primary" style="background:#0c3058; border-color:#0c3058;" onclick="openUsersManagementSection()">
+          <span>✏️ עריכה והסרת משתמשים</span>
+        </button>
         <button type="button" class="btn btn-primary" onclick="openAddAdminModal()">
           <span>➕ הוסף ממונה</span>
         </button>
@@ -123,7 +142,7 @@
 
     <!-- KPI Statistics Overview -->
     <div class="stats-grid mb-4 animate-fade-in">
-      <div class="stat-card">
+      <div class="stat-card" style="cursor:pointer;" onclick="switchTab('reports')" title="לחץ לניהול ומחיקת דוחות">
         <div class="stat-icon" style="background:#e3f2fd; color:#007bff;">📋</div>
         <div>
           <div class="stat-value" id="stat-total-reports">0</div>
@@ -132,11 +151,11 @@
         </div>
       </div>
 
-      <div class="stat-card">
+      <div class="stat-card" style="cursor:pointer;" onclick="openUsersManagementSection()" title="לחץ לניהול, עריכה ומחיקת משתמשי המערכת">
         <div class="stat-icon" style="background:#e8f5e9; color:#28a745;">👥</div>
         <div>
           <div class="stat-value" id="stat-total-users">0</div>
-          <div class="stat-label">סה"כ משתמשים במערכת</div>
+          <div class="stat-label">סה"כ משתמשים במערכת (לחץ לעריכה/הסרה)</div>
           <div style="font-size:0.75rem; color:var(--on-surface-variant); margin-top:2px;" id="stat-users-sub">—</div>
         </div>
       </div>
@@ -153,21 +172,24 @@
       <div class="stat-card">
         <div class="stat-icon" style="background:#fff3e0; color:#fd7e14;">🏢</div>
         <div>
-          <div class="stat-value" id="stat-total-districts">8</div>
+          <div class="stat-value" id="stat-total-districts">9</div>
           <div class="stat-label">מחוזות פעילים</div>
-          <div style="font-size:0.75rem; color:var(--on-surface-variant); margin-top:2px;">מרכז, צפון, דרום, י-ם, ת"א ועוד</div>
+          <div style="font-size:0.75rem; color:var(--on-surface-variant); margin-top:2px;">מרכז, צפון, דרום, י-ם, ת"א, חיפה, חרדי ועוד</div>
         </div>
       </div>
     </div>
 
     <!-- Navigation Tabs -->
-    <div class="card mb-4 animate-fade-in" style="padding:0; overflow:hidden;">
-      <div style="display:flex; border-bottom:1px solid var(--outline); background:#f8fafc; padding:0 8px;">
-        <button type="button" class="tab-btn active" id="tab-btn-reports" onclick="switchTab('reports')">
-          <span>📋 ניהול ומחיקת דוחות</span>
+    <div class="card mb-4 animate-fade-in" style="padding:0;">
+      <div style="display:flex; flex-wrap:wrap; border-bottom:1px solid var(--outline); background:#f8fafc; padding:0 8px;">
+        <button type="button" class="tab-btn active" id="tab-btn-all" onclick="switchTab('all')">
+          <span>🏠 תצוגה מלאה (משתמשים ודוחות)</span>
         </button>
         <button type="button" class="tab-btn" id="tab-btn-users" onclick="switchTab('users')">
-          <span>👥 ניהול משתמשי המערכת</span>
+          <span>👥 ניהול, עריכה והסרת משתמשים</span>
+        </button>
+        <button type="button" class="tab-btn" id="tab-btn-reports" onclick="switchTab('reports')">
+          <span>📋 ניהול ומחיקת דוחות</span>
         </button>
         <button type="button" class="tab-btn" id="tab-btn-audit" onclick="switchTab('audit')">
           <span>📜 יומן פעולות ואבטחה</span>
@@ -175,9 +197,88 @@
       </div>
 
       <!-- ====================================================================
-           TAB 1: REPORTS MANAGEMENT & DELETION
+           PANE 1: USERS MANAGEMENT (ניהול, עריכה והסרת משתמשים)
+           ==================================================================== -->
+      <div class="tab-pane active" id="pane-users" style="padding:20px; border-bottom:2px solid var(--outline);">
+        <div class="flex justify-between items-center flex-wrap gap-sm mb-3">
+          <div>
+            <h3 style="font-size:1.15rem; font-weight:700; color:#0c3058; margin:0;">👥 ניהול, עריכה והסרת משתמשים במערכת</h3>
+            <span class="text-muted" style="font-size:0.8125rem;">לחיצה על <strong>"✏️ ערוך"</strong> מאפשרת שינוי פרטים, סיסמה, מחוז, מנחה ותפקיד. לחיצה על <strong>"🗑️ הסר"</strong> מוחקת את המשתמש לצמיתות.</span>
+          </div>
+        </div>
+
+        <!-- User Filters & Actions -->
+        <div class="card p-3 mb-3" style="background:#f8fafc; border:1px solid var(--outline);">
+          <div class="grid grid-3 gap-sm">
+            <div class="form-group mb-0">
+              <label class="form-label" for="filter-user-role" style="font-size:0.8125rem;">סינון לפי תפקיד:</label>
+              <select id="filter-user-role" class="form-control form-select" onchange="filterUsersList()">
+                <option value="all">כל התפקידים</option>
+                <option value="admin">ממונים מחוזיים / ארציים</option>
+                <option value="supervisor">מנחים מחוזיים</option>
+                <option value="teacher">מורי של"ח</option>
+                <option value="principal">מנהלי בתי ספר</option>
+                <option value="site_admin">מנהלי אתר</option>
+              </select>
+            </div>
+
+            <div class="form-group mb-0">
+              <label class="form-label" for="filter-user-district" style="font-size:0.8125rem;">מחוז:</label>
+              <select id="filter-user-district" class="form-control form-select" onchange="filterUsersList()">
+                <option value="all">כל המחוזות</option>
+                <option value="מרכז">מרכז</option>
+                <option value="צפון">צפון</option>
+                <option value="דרום">דרום</option>
+                <option value="ירושלים">ירושלים</option>
+                <option value="תל אביב">תל אביב</option>
+                <option value="חיפה">חיפה</option>
+                <option value="התיישבותי">המינהל לחינוך התיישבותי</option>
+                <option value="חרדי">מחוז חרדי</option>
+                <option value="ארצי">ארצי</option>
+              </select>
+            </div>
+
+            <div class="form-group mb-0">
+              <label class="form-label" for="filter-user-search" style="font-size:0.8125rem;">חיפוש משתמש לעריכה / הסרה:</label>
+              <input type="text" id="filter-user-search" class="form-control" placeholder="הקלד שם מלא, שם משתמש, בית ספר..." oninput="filterUsersList()">
+            </div>
+          </div>
+        </div>
+
+        <!-- Users Table -->
+        <div class="table-container">
+          <table class="gov-table table-compact" id="site-admin-users-table">
+            <thead>
+              <tr>
+                <th style="width:42px; text-align:center;">#</th>
+                <th>שם מלא</th>
+                <th>שם משתמש</th>
+                <th>סיסמא</th>
+                <th>תפקיד</th>
+                <th>מחוז</th>
+                <th>מוסד חינוכי</th>
+                <th>מנחה משויך</th>
+                <th class="sticky-actions-col" style="text-align:center; min-width:155px;">עריכה / הסרה</th>
+              </tr>
+            </thead>
+            <tbody id="site-admin-users-tbody">
+              <!-- Rendered via JS -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- ====================================================================
+           PANE 2: REPORTS MANAGEMENT & DELETION
            ==================================================================== -->
       <div class="tab-pane active" id="pane-reports" style="padding:20px;">
+        <div class="flex justify-between items-center flex-wrap gap-sm mb-3">
+          <div>
+            <h3 style="font-size:1.15rem; font-weight:700; color:#0c3058; margin:0;">📋 ניהול ומחיקת דוחות שעות</h3>
+            <span class="text-muted" style="font-size:0.8125rem;">צפייה, בקרה ומחיקה של דוחות חודשיים בכל המחוזות</span>
+          </div>
+        </div>
+
         <!-- Filter Bar -->
         <div class="card p-3 mb-3" style="background:#f0f9fa; border:1px solid #b8daff;">
           <div class="grid grid-4 gap-sm">
@@ -192,6 +293,7 @@
                 <option value="תל אביב">תל אביב</option>
                 <option value="חיפה">חיפה</option>
                 <option value="התיישבותי">המינהל לחינוך התיישבותי</option>
+                <option value="חרדי">מחוז חרדי</option>
               </select>
             </div>
 
@@ -224,10 +326,10 @@
 
         <!-- Reports Table -->
         <div class="table-container">
-          <table class="gov-table" id="site-admin-reports-table">
+          <table class="gov-table table-compact" id="site-admin-reports-table">
             <thead>
               <tr>
-                <th style="width:50px;">#</th>
+                <th style="width:42px;">#</th>
                 <th>שם המורה</th>
                 <th>שם משתמש</th>
                 <th>מוסד חינוכי</th>
@@ -237,7 +339,7 @@
                 <th style="text-align:center;">היעדרות</th>
                 <th>סטטוס</th>
                 <th>מזהה חתימה</th>
-                <th style="text-align:center; min-width:140px;">פעולות</th>
+                <th class="sticky-actions-col" style="text-align:center; min-width:190px;">פעולות</th>
               </tr>
             </thead>
             <tbody id="site-admin-reports-tbody">
@@ -250,70 +352,6 @@
           <div style="font-size:2.5rem; margin-bottom:8px;">🔍</div>
           <h4>לא נמצאו דוחות התואמים את החיפוש</h4>
           <p>נסה לאפס את הסינונים כדי לצפות בכלל דוחות המערכת.</p>
-        </div>
-      </div>
-
-      <!-- ====================================================================
-           TAB 2: USERS MANAGEMENT
-           ==================================================================== -->
-      <div class="tab-pane" id="pane-users" style="padding:20px;">
-        <!-- User Filters & Actions -->
-        <div class="card p-3 mb-3" style="background:#f8fafc; border:1px solid var(--outline);">
-          <div class="grid grid-3 gap-sm">
-            <div class="form-group mb-0">
-              <label class="form-label" for="filter-user-role" style="font-size:0.8125rem;">סינון לפי תפקיד:</label>
-              <select id="filter-user-role" class="form-control form-select" onchange="filterUsersList()">
-                <option value="all">כל התפקידים</option>
-                <option value="admin">ממונים מחוזיים / ארציים</option>
-                <option value="supervisor">מנחים מחוזיים</option>
-                <option value="teacher">מורי של"ח</option>
-                <option value="principal">מנהלי בתי ספר</option>
-                <option value="site_admin">מנהלי אתר</option>
-              </select>
-            </div>
-
-            <div class="form-group mb-0">
-              <label class="form-label" for="filter-user-district" style="font-size:0.8125rem;">מחוז:</label>
-              <select id="filter-user-district" class="form-control form-select" onchange="filterUsersList()">
-                <option value="all">כל המחוזות</option>
-                <option value="מרכז">מרכז</option>
-                <option value="צפון">צפון</option>
-                <option value="דרום">דרום</option>
-                <option value="ירושלים">ירושלים</option>
-                <option value="תל אביב">תל אביב</option>
-                <option value="חיפה">חיפה</option>
-                <option value="התיישבותי">המינהל לחינוך התיישבותי</option>
-                <option value="ארצי">ארצי</option>
-              </select>
-            </div>
-
-            <div class="form-group mb-0">
-              <label class="form-label" for="filter-user-search" style="font-size:0.8125rem;">חיפוש משתמש:</label>
-              <input type="text" id="filter-user-search" class="form-control" placeholder="שם מלא, שם משתמש, בית ספר..." oninput="filterUsersList()">
-            </div>
-          </div>
-        </div>
-
-        <!-- Users Table -->
-        <div class="table-container">
-          <table class="gov-table" id="site-admin-users-table">
-            <thead>
-              <tr>
-                <th style="width:50px;">#</th>
-                <th>שם מלא</th>
-                <th>שם משתמש</th>
-                <th>סיסמא</th>
-                <th>תפקיד</th>
-                <th>מחוז</th>
-                <th>מוסד חינוכי</th>
-                <th>מנחה משויך</th>
-                <th style="text-align:center; width:90px;">פעולות</th>
-              </tr>
-            </thead>
-            <tbody id="site-admin-users-tbody">
-              <!-- Rendered via JS -->
-            </tbody>
-          </table>
         </div>
       </div>
 
@@ -388,6 +426,7 @@
               <option value="תל אביב">תל אביב</option>
               <option value="חיפה">חיפה</option>
               <option value="התיישבותי">המינהל לחינוך התיישבותי</option>
+              <option value="חרדי">מחוז חרדי</option>
               <option value="ארצי">ארצי</option>
             </select>
           </div>
@@ -474,6 +513,7 @@
               <option value="תל אביב">תל אביב</option>
               <option value="חיפה">חיפה</option>
               <option value="התיישבותי">המינהל לחינוך התיישבותי</option>
+              <option value="חרדי">מחוז חרדי</option>
             </select>
           </div>
 
@@ -560,6 +600,7 @@
                 <option value="תל אביב">תל אביב</option>
                 <option value="חיפה">חיפה</option>
                 <option value="התיישבותי">המינהל לחינוך התיישבותי</option>
+                <option value="חרדי">מחוז חרדי</option>
               </select>
             </div>
 
@@ -703,6 +744,9 @@
         <button type="button" class="modal-close-btn" onclick="closeModal('modal-view-report')">&times;</button>
       </div>
       <div class="modal-body">
+        <!-- Cumulative School-Year Preparation Hours Summary at Top of Report -->
+        <div id="view-rep-yearly-prep-summary" class="mb-2"></div>
+
         <!-- Quick Meta Info -->
         <div class="grid grid-4 gap-xs mb-3">
           <div class="card p-2 text-center" style="background:#f8fafc;">
@@ -743,6 +787,14 @@
             </tbody>
           </table>
         </div>
+
+        <!-- Attachments Section -->
+        <div class="card p-2" style="background:#f8fafc;">
+          <h4 class="mb-1" style="font-size:0.875rem;">נספחים ואישורים שצורפו לדוח</h4>
+          <div id="view-rep-attachments-list" class="attachments-list">
+            <span class="text-muted" style="font-size:0.8125rem;">לא צורפו נספחים לדוח זה</span>
+          </div>
+        </div>
       </div>
       <div class="modal-footer flex justify-between">
         <button type="button" class="btn btn-secondary" onclick="closeModal('modal-view-report')">סגור</button>
@@ -767,12 +819,11 @@
       </div>
       <form id="form-site-edit-user" onsubmit="handleEditUserSubmit(event)">
         <input type="hidden" id="site-edit-user-id">
-        <input type="hidden" id="site-edit-user-role">
         <div class="modal-body">
           <div class="grid grid-2 gap-sm mb-2">
             <div class="form-group">
               <label class="form-label" for="site-edit-first-name">
-                <span>שם פרטי</span>
+                <span>שם פרטי / שם מלא</span>
                 <span class="required">*</span>
               </label>
               <input type="text" id="site-edit-first-name" class="form-control" required>
@@ -780,13 +831,26 @@
             <div class="form-group">
               <label class="form-label" for="site-edit-last-name">
                 <span>שם משפחה</span>
-                <span class="required">*</span>
               </label>
-              <input type="text" id="site-edit-last-name" class="form-control" required>
+              <input type="text" id="site-edit-last-name" class="form-control">
             </div>
           </div>
 
           <div class="grid grid-2 gap-sm mb-2">
+            <div class="form-group">
+              <label class="form-label" for="site-edit-user-role">
+                <span>תפקיד במערכת</span>
+                <span class="required">*</span>
+              </label>
+              <select id="site-edit-user-role" class="form-control form-select" onchange="handleEditUserRoleChange()" required>
+                <option value="teacher">מורה של"ח</option>
+                <option value="supervisor">מנחה מחוזי</option>
+                <option value="admin">ממונה מחוזי / ארצי</option>
+                <option value="principal">מנהל/ת מוסד</option>
+                <option value="site_admin">מנהל אתר</option>
+              </select>
+            </div>
+
             <div class="form-group">
               <label class="form-label" for="site-edit-district">
                 <span>מחוז</span>
@@ -800,19 +864,20 @@
                 <option value="תל אביב">תל אביב</option>
                 <option value="חיפה">חיפה</option>
                 <option value="התיישבותי">המינהל לחינוך התיישבותי</option>
+                <option value="חרדי">מחוז חרדי</option>
                 <option value="ארצי">ארצי</option>
               </select>
             </div>
+          </div>
 
-            <div class="form-group" id="site-edit-supervisor-wrapper">
-              <label class="form-label" for="site-edit-supervisor">
-                <span>שיוך למנחה מחוזי</span>
-                <span class="required">*</span>
-              </label>
-              <select id="site-edit-supervisor" class="form-control form-select">
-                <!-- Populated dynamically via JS -->
-              </select>
-            </div>
+          <div class="form-group mb-2" id="site-edit-supervisor-wrapper">
+            <label class="form-label" for="site-edit-supervisor">
+              <span>שיוך למנחה מחוזי</span>
+              <span class="required">*</span>
+            </label>
+            <select id="site-edit-supervisor" class="form-control form-select">
+              <!-- Populated dynamically via JS -->
+            </select>
           </div>
 
           <!-- Teacher school fields -->
@@ -833,7 +898,7 @@
                 <span>שם משתמש לכניסה</span>
                 <span class="required">*</span>
               </label>
-              <input type="text" id="site-edit-username" class="form-control" required maxlength="25">
+              <input type="text" id="site-edit-username" class="form-control" required>
             </div>
             <div class="form-group">
               <label class="form-label" for="site-edit-password">
@@ -847,7 +912,7 @@
           <div class="grid grid-2 gap-sm">
             <div class="form-group">
               <label class="form-label" for="site-edit-email">דוא"ל:</label>
-              <input type="email" id="site-edit-email" class="form-control">
+              <input type="text" id="site-edit-email" class="form-control">
             </div>
             <div class="form-group">
               <label class="form-label" for="site-edit-phone">טלפון נייד:</label>
@@ -855,11 +920,16 @@
             </div>
           </div>
         </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" onclick="closeModal('modal-edit-user')">ביטול</button>
-          <button type="submit" id="btn-site-save-user" class="btn btn-primary">
-            <span>שמור שינויים</span>
+        <div class="modal-footer flex justify-between" style="width:100%;">
+          <button type="button" id="btn-site-delete-from-edit" class="btn btn-outline-danger" onclick="promptDeleteFromEditModal()">
+            <span>🗑️ מחק משתמש</span>
           </button>
+          <div class="flex gap-xs">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('modal-edit-user')">ביטול</button>
+            <button type="submit" id="btn-site-save-user" class="btn btn-primary">
+              <span>שמור שינויים</span>
+            </button>
+          </div>
         </div>
       </form>
     </div>
@@ -946,8 +1016,8 @@
   <div id="gov-footer-mount"></div>
 
   <!-- Scripts -->
-  <script src="js/api.js?v=1792100000000"></script>
-  <script src="js/auth.js?v=1792100000000"></script>
-  <script src="js/site-admin.js?v=1792100000000"></script>
+  <script src="js/api.js?v=1794500000000"></script>
+  <script src="js/auth.js?v=1794500000000"></script>
+  <script src="js/site-admin.js?v=1794500000000"></script>
 </body>
 </html>

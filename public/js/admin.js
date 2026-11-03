@@ -7,12 +7,71 @@ let currentAdmin = null;
 let allReportsList = [];
 let activeAdminReviewReport = null;
 
+function normalizeAdminDistrict(district) {
+  if (typeof API !== 'undefined' && typeof API.normalizeDistrict === 'function') {
+    return API.normalizeDistrict(district);
+  }
+  return String(district || '').trim().replace(/^מחוז\s+/, '');
+}
+
+function getAdminDistrict() {
+  if (typeof Auth !== 'undefined' && typeof Auth.getCurrentUser === 'function') {
+    const freshUser = Auth.getCurrentUser();
+    if (freshUser) {
+      currentAdmin = freshUser;
+    }
+  }
+  if (currentAdmin && typeof API !== 'undefined' && typeof API.getUserById === 'function') {
+    const liveUser = API.getUserById(currentAdmin.id || currentAdmin.username || currentAdmin.id_number);
+    if (liveUser && liveUser.district) {
+      currentAdmin = { ...currentAdmin, ...liveUser };
+    }
+  }
+  return normalizeAdminDistrict((currentAdmin && currentAdmin.district) || 'מרכז') || 'מרכז';
+}
+
+function renderAdminDistrictUI() {
+  const dist = getAdminDistrict();
+  const adminName = (currentAdmin && (currentAdmin.name || currentAdmin.full_name)) || 'ממונה מחוזי';
+  const shortName = String(adminName).split(/\s*[-–]\s*/)[0].trim() || adminName;
+
+  document.title = `לוח בקרה ממונה מחוזי (${shortName}) – מחוז ${dist} – מערכת דיווח שעות של"ח`;
+
+  const bcEl = document.getElementById('admin-breadcrumb-district');
+  if (bcEl) bcEl.textContent = `מחוז ${dist}`;
+
+  const titleEl = document.getElementById('admin-page-title');
+  if (titleEl) titleEl.textContent = `לוח בקרה ממונה מחוזי – ${shortName} (מחוז ${dist})`;
+
+  const exportBtnEl = document.getElementById('admin-export-btn-label');
+  if (exportBtnEl) exportBtnEl.textContent = `ייצוא דוחות מחוז ${dist} לאקסל`;
+
+  const statDescEl = document.getElementById('admin-stat-district-desc');
+  if (statDescEl) statDescEl.textContent = `מחוז ${dist}`;
+
+  const reportsTitleEl = document.getElementById('admin-reports-card-title');
+  if (reportsTitleEl) reportsTitleEl.textContent = `מאגר דוחות שעות – מחוז ${dist}`;
+
+  const rosterTitleEl = document.getElementById('admin-roster-card-title');
+  if (rosterTitleEl) rosterTitleEl.textContent = `ניהול צוות ומורשים – מורים ומנחים (מחוז ${dist})`;
+
+  const addTeacherDistEl = document.getElementById('add-teacher-district-label');
+  if (addTeacherDistEl) addTeacherDistEl.textContent = `מחוז ${dist}`;
+
+  const addSupSubtitleEl = document.getElementById('add-supervisor-district-subtitle');
+  if (addSupSubtitleEl) addSupSubtitleEl.textContent = `הזנת פרטי המנחה והגדרת הרשאות גישה למחוז ${dist}`;
+
+  const supDistInputEl = document.getElementById('supervisor-district');
+  if (supDistInputEl) supDistInputEl.value = `מחוז ${dist}`;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   try {
     currentAdmin = Auth.requireAuth(['admin']);
     if (currentAdmin) {
       Auth.renderHeader('admin');
       Auth.renderFooter();
+      renderAdminDistrictUI();
       loadMasterAdminData();
       loadRosterUsers();
       setupAdminFilters();
@@ -43,7 +102,15 @@ function setupModalButtons() {
 }
 
 function loadMasterAdminData() {
-  allReportsList = (API && typeof API.getReports === 'function') ? API.getReports().filter(r => !r.district || r.district === 'מרכז') : [];
+  const adminDist = getAdminDistrict();
+  const rawReports = (API && typeof API.getReports === 'function') ? API.getReports() : [];
+  allReportsList = rawReports.filter(r => {
+    if (adminDist === 'ארצי') return true;
+    const repDist = (API && typeof API.getReportDistrict === 'function')
+      ? API.getReportDistrict(r)
+      : normalizeAdminDistrict(r.district || 'מרכז');
+    return repDist === adminDist;
+  });
   renderMasterReportsTable(allReportsList);
   updateMasterKpis(allReportsList);
 }
@@ -111,8 +178,15 @@ function renderMasterReportsTable(reports) {
     return;
   }
 
+  const fallbackDist = getAdminDistrict();
+
   reports.forEach(r => {
-    const st = REPORT_STATUSES[r.status] || { label: r.status, badgeClass: 'badge-draft' };
+    const st = (typeof API !== 'undefined' && typeof API.getReportStatusInfo === 'function')
+      ? API.getReportStatusInfo(r)
+      : (REPORT_STATUSES[r.status] || { label: r.status, badgeClass: 'badge-draft' });
+    const repDist = (typeof API !== 'undefined' && typeof API.getReportDistrict === 'function')
+      ? API.getReportDistrict(r)
+      : (r.district || fallbackDist);
     const tr = document.createElement('tr');
 
     let sigHtml = '<span class="text-muted" style="font-size:0.75rem;">ממתין לחתימה</span>';
@@ -145,7 +219,7 @@ function renderMasterReportsTable(reports) {
           <span class="teacher-info-icon">👤</span>
         </a>
       </td>
-      <td><span class="badge" style="background:#eef2f7; color:#0c3058; font-size:0.75rem; padding:2px 6px;">${r.district || 'מרכז'}</span></td>
+      <td><span class="badge" style="background:#eef2f7; color:#0c3058; font-size:0.75rem; padding:2px 6px;">${repDist}</span></td>
       <td class="cell-truncate" title="${r.schoolName || ''}">${r.schoolName || ''}</td>
       <td class="cell-truncate" title="${r.supervisorName || 'אברהם מנחה'}">${r.supervisorName || 'אברהם מנחה'}</td>
       <td style="white-space:nowrap; font-size:0.78125rem;">${formatMonthYear(r.year, r.month)}</td>
@@ -172,16 +246,20 @@ function loadRosterUsers() {
   const tbody = document.getElementById('admin-users-tbody');
   if (!tbody) return;
 
-  const users = (API && typeof API.getAdminUsers === 'function') ? API.getAdminUsers() : [];
+  const adminDist = getAdminDistrict();
+  const users = (API && typeof API.getAdminUsers === 'function') ? API.getAdminUsers(adminDist) : [];
   tbody.innerHTML = '';
 
   if (!users || users.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="8" class="text-center text-muted p-3">אין משתמשים רשומים במחוז</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" class="text-center text-muted p-3">אין משתמשים רשומים במחוז ${adminDist}</td></tr>`;
     return;
   }
 
   users.forEach(u => {
     const isTeacher = u.role === 'teacher';
+    const userDist = (API && typeof API.getUserDistrict === 'function')
+      ? API.getUserDistrict(u)
+      : (normalizeAdminDistrict(u.district || adminDist) || adminDist);
     const roleBadge = isTeacher
       ? '<span class="badge" style="background:#e3f2fd; color:#0d47a1; font-weight:600; font-size:0.75rem; padding:2px 6px;">מורה של"ח</span>'
       : '<span class="badge" style="background:#ede7f6; color:#4a148c; font-weight:600; font-size:0.75rem; padding:2px 6px;">מנחה מחוזי</span>';
@@ -193,35 +271,84 @@ function loadRosterUsers() {
         </a>`
       : `<strong style="font-size:0.8125rem;">${u.name || u.full_name || ''}</strong>`;
 
+    const safeKey = String(u.id || u.username || '').replace(/'/g, "\\'");
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td>${nameCellHtml}</td>
       <td>${roleBadge}</td>
       <td><span style="font-family:monospace; font-size:0.75rem;">${u.id || u.id_number || ''}</span></td>
       <td class="cell-truncate" title="${isTeacher ? (u.supervisorName || 'אברהם מנחה') : '—'}">${isTeacher ? (u.supervisorName || 'אברהם מנחה') : '<span class="text-muted">—</span>'}</td>
-      <td class="cell-truncate" title="${u.schoolName || u.school_name || (isTeacher ? 'תיכון מחוזי מרכז' : 'פיקוח מחוז מרכז')}">${u.schoolName || u.school_name || (isTeacher ? 'תיכון מחוזי מרכז' : 'פיקוח מחוז מרכז')}</td>
-      <td><span class="badge" style="background:#f1f3f5; color:#0c3058; font-size:0.75rem; padding:2px 6px;">${u.district || 'מרכז'}</span></td>
+      <td class="cell-truncate" title="${u.schoolName || u.school_name || (isTeacher ? 'תיכון מחוזי ' + userDist : 'פיקוח מחוז ' + userDist)}">${u.schoolName || u.school_name || (isTeacher ? 'תיכון מחוזי ' + userDist : 'פיקוח מחוז ' + userDist)}</td>
+      <td><span class="badge" style="background:#f1f3f5; color:#0c3058; font-size:0.75rem; padding:2px 6px;">${userDist}</span></td>
       <td><span class="badge badge-success" style="font-size:0.75rem; padding:2px 6px;">פעיל</span></td>
       <td style="text-align:center; white-space:nowrap;">
-        <button type="button" class="btn btn-sm btn-outline-primary" onclick="openEditUserModal('${u.id}')" style="padding:3px 8px; font-size:0.75rem;">
-          ✏️ עריכה
-        </button>
+        <div class="flex items-center justify-center gap-xs">
+          <button type="button" class="btn btn-sm btn-outline-primary" onclick="openEditUserModal('${safeKey}')" style="padding:3px 8px; font-size:0.75rem;">
+            ✏️ עריכה
+          </button>
+          <button type="button" class="btn btn-sm btn-outline-danger" onclick="promptDeleteUser('${safeKey}')" style="padding:3px 8px; font-size:0.75rem;">
+            🗑️ הסר
+          </button>
+        </div>
       </td>
     `;
     tbody.appendChild(tr);
   });
 }
 
-function openEditUserModal(userId) {
+async function promptDeleteUser(userId) {
   const users = (API && typeof API.getUsers === 'function') ? API.getUsers() : [];
-  const user = users.find(u => String(u.id) === String(userId) || (u.id_number && String(u.id_number) === String(userId)));
+  const cleanTarget = (typeof stripInvisibleChars === 'function') ? stripInvisibleChars(String(userId)) : String(userId).trim();
+  const user = users.find(u =>
+    String(u.id) === String(userId) ||
+    ((typeof stripInvisibleChars === 'function' ? stripInvisibleChars(String(u.id || '')) : String(u.id || '').trim()) === cleanTarget) ||
+    (u.username && String(u.username) === cleanTarget) ||
+    (u.id_number && String(u.id_number) === cleanTarget)
+  );
   if (!user) {
     showToast('משתמש לא נמצא', 'error');
     return;
   }
 
-  const parts = (user.name || user.full_name || '').trim().split(/\s+/);
-  const firstName = parts[0] || '';
+  const displayName = user.name || user.full_name || user.id;
+  if (!confirm(`האם אתה בטוח שברצונך למחוק את המשתמש "${displayName}" (${user.username || user.id}) מהמערכת?`)) {
+    return;
+  }
+
+  try {
+    await API.deleteUser(user.id || userId, currentAdmin);
+    closeModal('admin-edit-user-modal');
+    showToast(`המשתמש ${displayName} הוסר בהצלחה מהמערכת!`, 'success', 'משתמש הוסר');
+    loadSupervisorsList();
+    loadRosterUsers();
+    loadMasterAdminData();
+  } catch (err) {
+    showToast(err.message || 'שגיאה במחיקת המשתמש', 'error');
+  }
+}
+
+function promptDeleteUserFromAdminEdit() {
+  const userId = document.getElementById('edit-user-id')?.value;
+  if (userId) promptDeleteUser(userId);
+}
+
+function openEditUserModal(userId) {
+  const users = (API && typeof API.getUsers === 'function') ? API.getUsers() : [];
+  const cleanTarget = (typeof stripInvisibleChars === 'function') ? stripInvisibleChars(String(userId)) : String(userId).trim();
+  const user = users.find(u =>
+    String(u.id) === String(userId) ||
+    ((typeof stripInvisibleChars === 'function' ? stripInvisibleChars(String(u.id || '')) : String(u.id || '').trim()) === cleanTarget) ||
+    (u.username && String(u.username) === cleanTarget) ||
+    (u.id_number && String(u.id_number) === cleanTarget)
+  );
+  if (!user) {
+    showToast('משתמש לא נמצא', 'error');
+    return;
+  }
+
+  const fullName = (user.name || user.full_name || '').trim();
+  const parts = fullName ? fullName.split(/\s+/) : [];
+  const firstName = parts[0] || user.username || user.id || '';
   const lastName = parts.slice(1).join(' ') || '';
 
   const idEl = document.getElementById('edit-user-id');
@@ -234,34 +361,41 @@ function openEditUserModal(userId) {
   const emEl = document.getElementById('edit-user-email');
   const distEl = document.getElementById('edit-user-district');
 
+  const rawDist = String(user.district || getAdminDistrict()).trim().replace(/^מחוז\s+/, '');
+  const validDistricts = ['מרכז', 'צפון', 'דרום', 'ירושלים', 'תל אביב', 'חיפה', 'התיישבותי', 'חרדי', 'ארצי'];
+
   if (idEl) idEl.value = user.id;
   if (roleEl) roleEl.value = user.role;
   if (fnEl) fnEl.value = firstName;
   if (lnEl) lnEl.value = lastName;
-  if (unEl) unEl.value = user.id;
+  if (unEl) unEl.value = user.username || user.id;
   if (pwEl) pwEl.value = user.password || user.phone || '';
   if (phEl) phEl.value = user.phone || '';
   if (emEl) emEl.value = user.email || '';
-  if (distEl) distEl.value = user.district || 'מרכז';
+  if (distEl) distEl.value = validDistricts.includes(rawDist) ? rawDist : getAdminDistrict();
 
   const teacherFields = document.getElementById('edit-teacher-fields');
   const titleEl = document.getElementById('admin-edit-user-title');
 
   if (user.role === 'teacher') {
     if (teacherFields) teacherFields.style.display = 'block';
-    if (titleEl) titleEl.textContent = `עריכת פרטי מורה – ${user.name || user.full_name || ''}`;
+    if (titleEl) titleEl.textContent = `עריכת פרטי מורה – ${fullName || user.id}`;
 
     // Populate supervisor dropdown
     const supSelect = document.getElementById('edit-teacher-supervisor');
     if (supSelect) {
-      const supervisors = (API && typeof API.getSupervisors === 'function') ? API.getSupervisors() : [];
+      const adminDist = getAdminDistrict();
+      const supervisors = (API && typeof API.getSupervisors === 'function') ? API.getSupervisors(adminDist) : [];
       supSelect.innerHTML = '<option value="">-- בחר מנחה מחוזי מתוך הרשימה --</option>';
       let selectedFound = false;
       supervisors.forEach(s => {
         const opt = document.createElement('option');
         opt.value = s.id;
-        opt.textContent = `${s.name || s.full_name} (${s.district || 'מרכז'})`;
-        if (String(s.id) === String(user.supervisorId) || s.name === user.supervisorName) {
+        opt.textContent = `${s.name || s.full_name} (${s.district || adminDist})`;
+        if (
+          (user.supervisorId && String(s.id) === String(user.supervisorId)) ||
+          (user.supervisorName && (s.name === user.supervisorName || String(s.name || '').includes(user.supervisorName)))
+        ) {
           opt.selected = true;
           selectedFound = true;
         }
@@ -278,13 +412,13 @@ function openEditUserModal(userId) {
     if (schoolCodeEl) schoolCodeEl.value = user.schoolCode || user.school_code || '';
   } else {
     if (teacherFields) teacherFields.style.display = 'none';
-    if (titleEl) titleEl.textContent = `עריכת פרטי מנחה – ${user.name || user.full_name || ''}`;
+    if (titleEl) titleEl.textContent = `עריכת פרטי משתמש – ${fullName || user.id}`;
   }
 
   openModal('admin-edit-user-modal');
 }
 
-function handleEditUserSubmit(e) {
+async function handleEditUserSubmit(e) {
   e.preventDefault();
 
   const userId = document.getElementById('edit-user-id').value;
@@ -296,9 +430,11 @@ function handleEditUserSubmit(e) {
   const phoneEl = document.getElementById('edit-user-phone');
   const phone = phoneEl ? phoneEl.value.trim() : '';
   const email = document.getElementById('edit-user-email').value.trim();
+  const distEl = document.getElementById('edit-user-district');
+  const district = distEl && distEl.value ? distEl.value : getAdminDistrict();
 
-  if (!firstName || !lastName || !username || !password) {
-    showToast('נא למלא את כל שדות החובה המסומנים בכוכבית', 'warning');
+  if (!firstName || !username || !password) {
+    showToast('נא למלא שם, שם משתמש וסיסמה', 'warning');
     return;
   }
 
@@ -309,7 +445,7 @@ function handleEditUserSubmit(e) {
     password,
     phone,
     email,
-    district: 'מרכז'
+    district
   };
 
   if (role === 'teacher') {
@@ -317,12 +453,9 @@ function handleEditUserSubmit(e) {
     const schoolName = document.getElementById('edit-teacher-school-name').value.trim();
     const schoolCode = document.getElementById('edit-teacher-school-code').value.trim();
 
-    if (!supervisorId) {
-      showToast('נא לבחור מנחה מחוזי משויך', 'warning');
-      return;
+    if (supervisorId) {
+      updateData.supervisorId = supervisorId;
     }
-
-    updateData.supervisorId = supervisorId;
     updateData.schoolName = schoolName;
     updateData.schoolCode = schoolCode;
   }
@@ -331,44 +464,43 @@ function handleEditUserSubmit(e) {
   btn.disabled = true;
   btn.innerHTML = '<div class="spinner"></div><span>מעדכן פרטים...</span>';
 
-  setTimeout(() => {
-    try {
-      const updatedUser = API.updateUser(userId, updateData, currentAdmin);
-      closeModal('admin-edit-user-modal');
-      showToast(`פרטי ${role === 'teacher' ? 'המורה' : 'המנחה'} ${updatedUser.name} עודכנו בהצלחה!`, 'success', 'עודכן בהצלחה');
-      loadRosterUsers();
-      loadMasterAdminData();
-    } catch (err) {
-      showToast(err.message || 'שגיאה בעדכון פרטי המשתמש', 'error');
-    } finally {
-      btn.disabled = false;
-      btn.innerHTML = '<span>שמור שינויים</span>';
-    }
-  }, 400);
+  try {
+    const updatedUser = await API.updateUser(userId, updateData, currentAdmin);
+    closeModal('admin-edit-user-modal');
+    showToast(`פרטי ${role === 'teacher' ? 'המורה' : 'המשתמש'} ${updatedUser.name} עודכנו בהצלחה!`, 'success', 'עודכן בהצלחה');
+    loadSupervisorsList();
+    loadRosterUsers();
+    loadMasterAdminData();
+  } catch (err) {
+    showToast(err.message || 'שגיאה בעדכון פרטי המשתמש', 'error');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '<span>שמור שינויים</span>';
+  }
 }
 
 function loadSupervisorsList() {
   const select = document.getElementById('teacher-supervisor-select');
   if (!select) return;
 
-  const supervisors = (API && typeof API.getSupervisors === 'function') ? API.getSupervisors() : [];
+  const adminDist = getAdminDistrict();
+  const supervisors = (API && typeof API.getSupervisors === 'function') ? API.getSupervisors(adminDist) : [];
   select.innerHTML = '<option value="">-- בחר מנחה מחוזי מתוך הרשימה --</option>';
 
   if (supervisors && supervisors.length > 0) {
     supervisors.forEach(s => {
       const opt = document.createElement('option');
       opt.value = s.id;
-      opt.textContent = `${s.name || s.full_name} (${s.district || 'מרכז'})`;
+      opt.textContent = `${s.name || s.full_name} (${s.district || adminDist})`;
       select.appendChild(opt);
     });
     // Default select first supervisor
     select.selectedIndex = 1;
   } else {
     const opt = document.createElement('option');
-    opt.value = '011111111';
-    opt.textContent = 'אברהם מנחה (מרכז)';
+    opt.value = '';
+    opt.textContent = `אין מנחים רשומים במחוז ${adminDist} – יש להוסיף מנחה תחילה`;
     select.appendChild(opt);
-    select.selectedIndex = 1;
   }
 }
 
@@ -388,6 +520,8 @@ function openAddSupervisorModal() {
   try {
     const form = document.getElementById('form-add-supervisor');
     if (form) form.reset();
+    const supDistInputEl = document.getElementById('supervisor-district');
+    if (supDistInputEl) supDistInputEl.value = `מחוז ${getAdminDistrict()}`;
     openModal('admin-add-supervisor-modal');
   } catch (err) {
     console.error('Error opening add supervisor modal:', err);
@@ -415,6 +549,8 @@ function handleAddTeacherSubmit(e) {
   btn.disabled = true;
   btn.innerHTML = '<div class="spinner"></div><span>שומר מורה...</span>';
 
+  const adminDist = getAdminDistrict();
+
   setTimeout(() => {
     try {
       const newTeacher = API.adminCreateTeacher({
@@ -424,11 +560,12 @@ function handleAddTeacherSubmit(e) {
         username,
         password,
         schoolName,
-        schoolCode
+        schoolCode,
+        district: adminDist
       });
 
       closeModal('admin-add-teacher-modal');
-      showToast(`המורה ${newTeacher.name} נוסף בהצלחה למערכת ושויך למנחה!`, 'success', 'מורה נוסף בהצלחה');
+      showToast(`המורה ${newTeacher.name} נוסף בהצלחה למחוז ${adminDist} ושויך למנחה!`, 'success', 'מורה נוסף בהצלחה');
       loadRosterUsers();
       loadMasterAdminData();
     } catch (err) {
@@ -457,6 +594,8 @@ function handleAddSupervisorSubmit(e) {
   btn.disabled = true;
   btn.innerHTML = '<div class="spinner"></div><span>שומר מנחה...</span>';
 
+  const adminDist = getAdminDistrict();
+
   setTimeout(() => {
     try {
       const newSup = API.adminCreateSupervisor({
@@ -464,11 +603,12 @@ function handleAddSupervisorSubmit(e) {
         lastName,
         username,
         password,
-        district: 'מרכז'
+        district: adminDist
       });
 
       closeModal('admin-add-supervisor-modal');
-      showToast(`המנחה ${newSup.name} נוסף בהצלחה למחוז מרכז!`, 'success', 'מנחה נוסף בהצלחה');
+      showToast(`המנחה ${newSup.name} נוסף בהצלחה למחוז ${adminDist}!`, 'success', 'מנחה נוסף בהצלחה');
+      loadSupervisorsList();
       loadRosterUsers();
     } catch (err) {
       showToast(err.message || 'שגיאה בהוספת מנחה', 'error');
@@ -489,6 +629,9 @@ function openAdminReviewModal(reportId) {
   if (!report) return;
 
   activeAdminReviewReport = report;
+  const repDist = (typeof API !== 'undefined' && typeof API.getReportDistrict === 'function')
+    ? API.getReportDistrict(report)
+    : (report.district || getAdminDistrict());
 
   document.getElementById('admin-modal-title').textContent = `בדיקת ממונה מחוזי ואישור סופי לתשלום – דוח ${formatMonthYear(report.year, report.month)}`;
   const teacherEl = document.getElementById('admin-m-teacher');
@@ -496,7 +639,7 @@ function openAdminReviewModal(reportId) {
     teacherEl.innerHTML = `<a href="javascript:void(0)" class="clickable-teacher-name" onclick="openTeacherProfileModal('${report.teacherId || report.teacherName}')" title="לחץ לצפייה בפרופיל המורה ובמערכת השעות" style="color:var(--primary); font-size:1.05rem;"><strong>${report.teacherName || ''}</strong> (${report.teacherId || ''}) <span class="teacher-info-icon">👤</span></a>`;
   }
   document.getElementById('admin-m-school').textContent = `${report.schoolName || ''} (${report.schoolCode || ''})`;
-  document.getElementById('admin-m-district').textContent = `מחוז מרכז • מנחה: ${report.supervisorName || 'אברהם מנחה'}`;
+  document.getElementById('admin-m-district').textContent = `מחוז ${repDist} • מנחה: ${report.supervisorName || 'אברהם מנחה'}`;
 
   document.getElementById('admin-m-payable').textContent = report.totalOvertimeHours || 0;
   document.getElementById('admin-m-hours-breakdown').textContent = `נוספות: ${report.totalOvertimeHours || 0} | היעדרות: ${report.totalAbsenceHours || 0}`;
@@ -515,6 +658,12 @@ function openAdminReviewModal(reportId) {
     </div>
   `;
 
+  const prepBannerEl = document.getElementById('admin-yearly-prep-summary');
+  if (prepBannerEl && typeof API !== 'undefined' && typeof API.getTeacherYearlyPrepHoursSummary === 'function') {
+    const prepSummary = API.getTeacherYearlyPrepHoursSummary(report.teacherId, report.year, report.month, report);
+    prepBannerEl.innerHTML = API.renderYearlyPrepHoursBannerHtml(prepSummary);
+  }
+
   renderAdminDaysTable(report.daysData || [], report);
 
   const timelineMount = document.getElementById('admin-m-audit-timeline');
@@ -529,19 +678,21 @@ function openAdminReviewModal(reportId) {
     timelineMount.appendChild(div);
   });
 
+  window.activeAdminReviewReport = report;
   const attachmentsMount = document.getElementById('admin-m-attachments-list');
   attachmentsMount.innerHTML = '';
   if (!report.attachments || report.attachments.length === 0) {
     attachmentsMount.innerHTML = '<span class="text-muted" style="font-size:0.8125rem;">לא צורפו נספחים לדוח זה</span>';
   } else {
-    report.attachments.forEach(att => {
+    const safeReportId = String(report.id || '').replace(/'/g, "\\'");
+    report.attachments.forEach((att, idx) => {
       const a = document.createElement('div');
       a.className = 'flex items-center gap-xs';
       a.style.fontSize = '0.8125rem';
       a.innerHTML = `
         <svg style="width:14px; height:14px; fill:var(--primary);" viewBox="0 0 24 24"><path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/></svg>
-        <a href="#" onclick="alert('פתיחת נספח: ${att.name}'); return false;">${att.name}</a>
-        <span class="text-muted">(${att.size})</span>
+        <a href="javascript:void(0)" onclick="openReportAttachment('${safeReportId}', ${idx}); return false;">${att.name || att.original_filename || 'נספח'}</a>
+        <span class="text-muted">(${att.size || ''})</span>
       `;
       attachmentsMount.appendChild(a);
     });
@@ -590,7 +741,10 @@ function renderAdminDaysTable(days, reportParam = null) {
     if (isHoliday) dayTags += `<span class="holiday-tag" style="margin-right:4px;" title="${holidayName}">${holidayName || 'חג/חופשה'}</span>`;
     if (isFieldDay) dayTags += '<span class="field-day-tag" style="margin-right:4px;">יום שדה</span>';
 
-    let overtimeCellHtml = day.overtimeHours ? `<strong>${day.overtimeHours}</strong>` : '-';
+    const hasTwoOt = Boolean(day.overtimeReason1 && day.overtimeReason2);
+    let overtimeCellHtml = day.overtimeHours
+      ? (hasTwoOt ? `<strong>${day.overtimeHours}</strong> <small class="text-muted">(${day.overtimeHours1 || 0}+${day.overtimeHours2 || 0})</small>` : `<strong>${day.overtimeHours}</strong>`)
+      : '-';
     if (day.supervisorEdited) {
       overtimeCellHtml = `
         <span class="supervisor-edited-cell" style="padding:2px 6px; border-radius:4px;" title="${day.editNote}">
@@ -628,7 +782,8 @@ function handleAdminFinalApprove() {
   }
 
   setTimeout(() => {
-    const adminUser = currentAdmin || (typeof Auth !== 'undefined' && typeof Auth.getCurrentUser === 'function' ? Auth.getCurrentUser() : null) || { name: 'רונן ממונה מחוז מרכז', role: 'admin' };
+    const adminDist = getAdminDistrict();
+    const adminUser = currentAdmin || (typeof Auth !== 'undefined' && typeof Auth.getCurrentUser === 'function' ? Auth.getCurrentUser() : null) || { name: `ממונה מחוז ${adminDist}`, role: 'admin', district: adminDist };
     const approvedReport = API.adminFinalApprove(activeAdminReviewReport.id, adminUser);
     closeModal('admin-review-modal');
     showToast(`הדוח אושר סופית לתשלום שכר! הונפקה חתימה מאובטחת: ${approvedReport.signatureId}`, 'success', 'אושר לתשלום');
@@ -663,7 +818,8 @@ function handleAdminReturnConfirm() {
 }
 
 function exportMasterReports() {
-  exportReportsToExcel(allReportsList, 'shalah_master_center_district_reports_2026.csv');
+  const adminDist = getAdminDistrict();
+  exportReportsToExcel(allReportsList, `shalah_master_${adminDist}_district_reports_2026.csv`);
 }
 
 function quickAdminApproveReport(reportId) {
@@ -678,7 +834,8 @@ function quickAdminApproveReport(reportId) {
   const monthStr = formatMonthYear(report.year, report.month);
   if (confirm(`האם לאשר סופית לתשלום שכר את דוח השעות של המורה ${report.teacherName || 'מורה'} (${monthStr})?`)) {
     try {
-      const adminUser = currentAdmin || (typeof Auth !== 'undefined' && typeof Auth.getCurrentUser === 'function' ? Auth.getCurrentUser() : null) || { name: 'רונן ממונה מחוז מרכז', role: 'admin' };
+      const adminDist = getAdminDistrict();
+      const adminUser = currentAdmin || (typeof Auth !== 'undefined' && typeof Auth.getCurrentUser === 'function' ? Auth.getCurrentUser() : null) || { name: `ממונה מחוז ${adminDist}`, role: 'admin', district: adminDist };
       const approvedReport = API.adminFinalApprove(reportId, adminUser);
       showToast(`הדוח של ${report.teacherName || 'המורה'} לחודש ${monthStr} אושר סופית לתשלום! מזהה חתימה: ${approvedReport.signatureId}`, 'success', 'דוח אושר לתשלום');
       loadMasterAdminData();
@@ -695,6 +852,8 @@ window.handleAddTeacherSubmit = handleAddTeacherSubmit;
 window.handleAddSupervisorSubmit = handleAddSupervisorSubmit;
 window.openEditUserModal = openEditUserModal;
 window.handleEditUserSubmit = handleEditUserSubmit;
+window.promptDeleteUser = promptDeleteUser;
+window.promptDeleteUserFromAdminEdit = promptDeleteUserFromAdminEdit;
 window.openAdminReviewModal = openAdminReviewModal;
 window.handleAdminFinalApprove = handleAdminFinalApprove;
 window.quickAdminApproveReport = quickAdminApproveReport;
@@ -706,8 +865,11 @@ window.loadRosterUsers = loadRosterUsers;
 window.loadMasterAdminData = loadMasterAdminData;
 
 window.addEventListener('shalah:users-synced', () => {
+  if (typeof Auth !== 'undefined' && typeof Auth.renderHeader === 'function') Auth.renderHeader('admin');
+  if (typeof renderAdminDistrictUI === 'function') renderAdminDistrictUI();
   if (typeof loadSupervisorsList === 'function') loadSupervisorsList();
-  if (typeof loadAdminData === 'function') loadAdminData();
+  if (typeof loadRosterUsers === 'function') loadRosterUsers();
+  if (typeof loadMasterAdminData === 'function') loadMasterAdminData();
 });
 
 window.addEventListener('shalah:reports-synced', () => {

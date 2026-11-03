@@ -4,7 +4,8 @@
  */
 
 const absenceReasonsList = (typeof ABSENCE_REASONS !== 'undefined' ? ABSENCE_REASONS : (window.ABSENCE_REASONS || ['מחלה', 'מילואים', 'השתלמות', 'חופשה', 'אישי', 'אחר']));
-const overtimeReasonsList = (typeof OVERTIME_REASONS !== 'undefined' ? OVERTIME_REASONS : (window.OVERTIME_REASONS || ['יום שדה', 'יום שדה ארוך', 'גיחה', 'מסע', 'מש"צים', 'אחר']));
+const overtimeReasonsList = ['יום שדה', 'יום שדה ארוך', 'גיחה', 'מסע', 'מש"צים', 'הכנה לסוכות', 'הכנה לחנוכה', 'הכנה לפסח', 'הכנה לקיץ', 'אחר'];
+if (typeof window !== 'undefined') window.OVERTIME_REASONS = overtimeReasonsList;
 
 let currentTeacher = null;
 let currentActiveReport = null;
@@ -112,6 +113,7 @@ function loadTeacherDashboardData() {
   renderHistoryTable(reports);
   renderActiveMonthStatus(reports);
   renderFeedbackBanner(reports);
+  updateYearlyPrepSummaryBanner();
 }
 
 function renderActiveMonthStatus(reports) {
@@ -125,7 +127,9 @@ function renderActiveMonthStatus(reports) {
   }
 
   if (currentMonthReport) {
-    const st = REPORT_STATUSES[currentMonthReport.status] || { label: currentMonthReport.status, badgeClass: 'badge-draft' };
+    const st = (typeof API !== 'undefined' && typeof API.getReportStatusInfo === 'function')
+      ? API.getReportStatusInfo(currentMonthReport)
+      : (REPORT_STATUSES[currentMonthReport.status] || { label: currentMonthReport.status, badgeClass: 'badge-draft' });
     pillContainer.innerHTML = `<span class="badge ${st.badgeClass}"><span class="badge-dot"></span> סטטוס לחודש זה: ${st.label}</span>`;
     btnOpen.innerHTML = currentMonthReport.status === 'draft' || currentMonthReport.status === 'returned'
       ? '<span>✏️ המשך עריכת דוח שעות</span>'
@@ -188,14 +192,13 @@ function renderFeedbackBanner(reports) {
   const pendingPrincipalReport = reports.find(r => r.status === 'pending_principal');
 
   if (pendingPrincipalReport) {
-    const principalEmail = (currentTeacher && (currentTeacher.principalEmail || currentTeacher.principal_email)) || pendingPrincipalReport.principalEmail || 'shalah.system.reports@gmail.com';
     const monthName = HEBREW_MONTHS_NAME[pendingPrincipalReport.month - 1] || pendingPrincipalReport.month;
     feedbackContainer.innerHTML += `
       <div class="banner-alert banner-info animate-fade-in mb-2">
-        <div class="banner-alert-icon">📧</div>
+        <div class="banner-alert-icon">🔗</div>
         <div class="banner-alert-content">
           <div class="banner-alert-title">דוח שעות חודש ${monthName} ${pendingPrincipalReport.year} ממתין לאישור מנהל/ת בית הספר:</div>
-          <div>הדוח ננעל והודעת אישור עם קישור ישיר נשלחה אוטומטית למייל המנהל/ת (<strong>${principalEmail}</strong>) באמצעות Firebase Email Extension.</div>
+          <div>הדוח ננעל והוגש. לצורך אישור הדוח יש לשלוח למנהל/ת את הקישור הישיר לחתימה. <button type="button" class="btn btn-outline-primary btn-sm" style="margin-right:8px;" onclick="openPrincipalEmailDispatchModalById('${pendingPrincipalReport.id}')">🔗 הצג והעתק קישור למנהל/ת</button></div>
         </div>
       </div>
     `;
@@ -252,7 +255,9 @@ function renderHistoryTable(reports) {
 
   sorted.forEach(r => {
     const tr = document.createElement('tr');
-    const st = REPORT_STATUSES[r.status] || { label: r.status, badgeClass: 'badge-draft' };
+    const st = (typeof API !== 'undefined' && typeof API.getReportStatusInfo === 'function')
+      ? API.getReportStatusInfo(r)
+      : (REPORT_STATUSES[r.status] || { label: r.status, badgeClass: 'badge-draft' });
 
     let sigCell = '<span class="text-muted">—</span>';
     const sig = r.signatureId || r.digitalSignatureId;
@@ -281,7 +286,7 @@ function renderHistoryTable(reports) {
           ${r.status === 'draft' || r.status === 'returned' ? '✏️ עריכה' : '👁️ צפייה'}
         </button>
         ${isPendingPrincipal ? `
-          <button class="btn btn-outline-primary btn-sm" onclick="openPrincipalEmailDispatchModalById('${r.id}')" title="העתקת קישור ישיר למנהל/ת כגיבוי">
+          <button class="btn btn-outline-primary btn-sm" onclick="openPrincipalEmailDispatchModalById('${r.id}')" title="העתקת ושליחת קישור למנהל/ת לאישור הדוח">
             <span>🔗 קישור למנהל</span>
           </button>
         ` : ''}
@@ -330,11 +335,47 @@ function setupReportFormHandlers() {
     submitCurrentReport();
   });
 
-  // Setup file upload simulation
+  // Setup file upload and drag-and-drop
   const fileInput = document.getElementById('file-upload-input');
-  fileInput.addEventListener('change', (e) => {
-    handleFileUpload(e.target.files);
-  });
+  if (fileInput) {
+    fileInput.addEventListener('change', (e) => {
+      handleFileUpload(e.target.files);
+      e.target.value = '';
+    });
+  }
+
+  const dropzone = document.getElementById('file-dropzone');
+  if (dropzone) {
+    ['dragenter', 'dragover'].forEach(evtName => {
+      dropzone.addEventListener(evtName, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (currentActiveReport && (currentActiveReport.status === 'draft' || currentActiveReport.status === 'returned')) {
+          dropzone.style.borderColor = 'var(--primary)';
+          dropzone.style.background = '#eef6ff';
+        }
+      });
+    });
+
+    ['dragleave', 'drop'].forEach(evtName => {
+      dropzone.addEventListener(evtName, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropzone.style.borderColor = '';
+        dropzone.style.background = '';
+      });
+    });
+
+    dropzone.addEventListener('drop', (e) => {
+      if (!currentActiveReport || (currentActiveReport.status !== 'draft' && currentActiveReport.status !== 'returned')) {
+        return;
+      }
+      const droppedFiles = e.dataTransfer ? e.dataTransfer.files : null;
+      if (droppedFiles && droppedFiles.length > 0) {
+        handleFileUpload(droppedFiles);
+      }
+    });
+  }
 }
 
 function checkReportSubmissionEligibility(year, month, checkDate = new Date()) {
@@ -373,6 +414,7 @@ function openReportModal(year, month) {
 
   if (existingReport) {
     currentActiveReport = JSON.parse(JSON.stringify(existingReport));
+    currentActiveReport.attachments = Array.isArray(currentActiveReport.attachments) ? currentActiveReport.attachments : [];
   } else {
     // Generate new draft
     const generatedDays = generateSampleDaysData(
@@ -385,7 +427,7 @@ function openReportModal(year, month) {
     );
 
     currentActiveReport = {
-      id: null,
+      id: `REP-${year}-${String(month).padStart(2, '0')}-${Date.now().toString().slice(-4)}`,
       teacherId: currentTeacher.id,
       teacherName: currentTeacher.name,
       schoolName: currentTeacher.schoolName,
@@ -403,6 +445,7 @@ function openReportModal(year, month) {
       attachments: []
     };
   }
+  if (typeof window !== 'undefined') window.currentActiveReport = currentActiveReport;
 
   document.getElementById('report-modal-title').textContent = `דוח שעות פעילות של"ח – ${HEBREW_MONTHS_NAME[month - 1]} ${year}`;
 
@@ -496,15 +539,63 @@ function openReportModal(year, month) {
   openModal('monthly-report-modal');
 }
 
+function extractDayOvertimeFields(day) {
+  if (!day) {
+    return { reason1: '', reason2: '', hours1: 0, hours2: 0, hasTwoReasons: false, totalOvertime: 0 };
+  }
+  let reason1 = day.overtimeReason1 !== undefined ? String(day.overtimeReason1 || '').trim() : '';
+  let reason2 = day.overtimeReason2 !== undefined ? String(day.overtimeReason2 || '').trim() : '';
+
+  if (day.overtimeReason1 === undefined && day.overtimeReason) {
+    const rawReason = String(day.overtimeReason).trim();
+    if (rawReason.includes(' + ')) {
+      const parts = rawReason.split(/\s*\+\s*/);
+      reason1 = (parts[0] || '').trim();
+      reason2 = (parts[1] || '').trim();
+    } else {
+      reason1 = rawReason;
+      reason2 = '';
+    }
+  }
+
+  const hasTwoReasons = Boolean(reason1 && reason2);
+  let hours1 = 0;
+  let hours2 = 0;
+
+  if (day.overtimeHours1 !== undefined && day.overtimeHours1 !== null && day.overtimeHours1 !== '') {
+    hours1 = Math.round(Number(day.overtimeHours1) || 0);
+  } else if (day.overtimeHours !== undefined && day.overtimeHours !== null && day.overtimeHours !== '') {
+    hours1 = Math.round(Number(day.overtimeHours) || 0);
+  }
+
+  if (hasTwoReasons && day.overtimeHours2 !== undefined && day.overtimeHours2 !== null && day.overtimeHours2 !== '') {
+    hours2 = Math.round(Number(day.overtimeHours2) || 0);
+  }
+
+  const totalOvertime = hasTwoReasons ? (hours1 + hours2) : hours1;
+  return { reason1, reason2, hours1, hours2, hasTwoReasons, totalOvertime };
+}
+
+function hasHighThresholdOvertimeReason(day) {
+  if (!day) return false;
+  const highReasons = ['גיחה', 'מסע', 'יום שדה ארוך'];
+  const r = String(day.overtimeReason || '').trim();
+  const r1 = String(day.overtimeReason1 || '').trim();
+  const r2 = String(day.overtimeReason2 || '').trim();
+  if (highReasons.includes(r) || highReasons.includes(r1) || highReasons.includes(r2)) {
+    return true;
+  }
+  return highReasons.some(hr => r.includes(hr));
+}
+
 function isDailyHoursExceeded(day) {
   if (!day) return false;
   const fixed = parseFloat(day.fixedHours || 0);
   const overtime = parseFloat(day.overtimeHours || 0);
-  const reason = (day.overtimeReason || '').trim();
   const total = fixed + overtime;
 
   // סייג לכלל זה: אם נבחר בסיבת שעות נוספות "גיחה" או "מסע" או "יום שדה ארוך", סף השעות הוא 14 (התראה מעל 14)
-  if (reason === 'גיחה' || reason === 'מסע' || reason === 'יום שדה ארוך') {
+  if (hasHighThresholdOvertimeReason(day)) {
     return total > 14;
   }
 
@@ -522,24 +613,102 @@ function updateDayThresholdWarning(idx) {
   if (!row) return;
 
   const inputOt = row.querySelector('.input-overtime');
+  const inputOt2 = row.querySelector('.input-overtime-2');
+  const container = row.querySelector('.overtime-inputs-container') || (inputOt ? inputOt.parentElement : null);
   const existingNotice = row.querySelector('.hours-exceeded-badge');
 
   if (isExceeded) {
     if (inputOt) inputOt.classList.add('cell-overtime-exceeded');
+    if (inputOt2) inputOt2.classList.add('cell-overtime-exceeded');
+    const thresholdLimit = hasHighThresholdOvertimeReason(day) ? '14' : '10';
     if (!existingNotice) {
-      const cell = inputOt ? inputOt.parentElement : null;
-      if (cell) {
-        const thresholdLimit = (day.overtimeReason === 'גיחה' || day.overtimeReason === 'מסע') ? '14' : '10';
+      if (container) {
         const badge = document.createElement('div');
         badge.className = 'hours-exceeded-badge';
         badge.innerHTML = `⚠️ חריגה מעל ${thresholdLimit} ש'`;
-        cell.appendChild(badge);
+        container.appendChild(badge);
       }
+    } else {
+      existingNotice.innerHTML = `⚠️ חריגה מעל ${thresholdLimit} ש'`;
     }
   } else {
     if (inputOt) inputOt.classList.remove('cell-overtime-exceeded');
+    if (inputOt2) inputOt2.classList.remove('cell-overtime-exceeded');
     if (existingNotice) existingNotice.remove();
   }
+}
+
+function syncDayOvertimeUI(dayIdx) {
+  const rep = currentActiveReport || (typeof window !== 'undefined' ? window.currentActiveReport : null);
+  if (!rep || !rep.daysData || !rep.daysData[dayIdx]) return;
+  const day = rep.daysData[dayIdx];
+  const row = document.querySelector(`#report-grid-tbody tr[data-day-idx="${dayIdx}"]`);
+  if (!row) return;
+
+  const sel1 = row.querySelector('.select-overtime-reason');
+  const sel2 = row.querySelector('.select-overtime-reason-2');
+  const reason2Wrapper = row.querySelector('.overtime-reason-2-wrapper');
+  const btnAddReason2 = row.querySelector('.btn-add-second-reason');
+  const inp1 = row.querySelector('.input-overtime');
+  const inp2 = row.querySelector('.input-overtime-2');
+  const box2Wrapper = row.querySelector('.overtime-box-2-wrapper');
+
+  let r1 = sel1 ? sel1.value.trim() : String(day.overtimeReason1 || '').trim();
+  let r2 = sel2 ? sel2.value.trim() : String(day.overtimeReason2 || '').trim();
+
+  // If reason 1 was cleared while reason 2 has a value, promote reason 2 to reason 1
+  if (!r1 && r2) {
+    r1 = r2;
+    r2 = '';
+    if (sel1) sel1.value = r1;
+    if (sel2) sel2.value = '';
+    if (inp1 && inp2) {
+      inp1.value = inp2.value;
+      inp2.value = '';
+    }
+  }
+
+  const hasTwoReasons = Boolean(r1 && r2);
+  const showSecondReasonSelect = Boolean(r1 || r2 || (reason2Wrapper && reason2Wrapper.dataset.forceOpen === 'true'));
+
+  if (reason2Wrapper) {
+    reason2Wrapper.style.display = showSecondReasonSelect ? 'block' : 'none';
+  }
+  if (btnAddReason2) {
+    btnAddReason2.style.display = showSecondReasonSelect ? 'none' : 'inline-flex';
+  }
+
+  // Show 2nd overtime hours box ONLY when 2 reasons are selected
+  if (box2Wrapper) {
+    box2Wrapper.style.display = hasTwoReasons ? 'block' : 'none';
+  }
+
+  if (!hasTwoReasons && inp2) {
+    inp2.value = '';
+    day.overtimeHours2 = 0;
+  }
+
+  const h1 = (inp1 && inp1.value !== '') ? Math.round(parseFloat(inp1.value) || 0) : 0;
+  const h2 = (hasTwoReasons && inp2 && inp2.value !== '') ? Math.round(parseFloat(inp2.value) || 0) : 0;
+
+  day.overtimeReason1 = r1;
+  day.overtimeReason2 = hasTwoReasons ? r2 : '';
+  day.overtimeReason = hasTwoReasons ? `${r1} + ${r2}` : r1;
+  day.overtimeHours1 = h1;
+  day.overtimeHours2 = h2;
+  day.overtimeHours = hasTwoReasons ? (h1 + h2) : h1;
+
+  if (inp1) {
+    inp1.placeholder = hasTwoReasons ? 'שעות (1)' : '0';
+    inp1.title = hasTwoReasons ? `שעות נוספות עבור: ${r1}` : 'שעות נוספות';
+  }
+  if (inp2) {
+    inp2.placeholder = 'שעות (2)';
+    inp2.title = hasTwoReasons ? `שעות נוספות עבור: ${r2}` : 'שעות נוספות (סיבה 2)';
+  }
+
+  updateDayThresholdWarning(dayIdx);
+  calculateGridTotals();
 }
 
 function renderReportGrid(report, isReadOnly) {
@@ -567,11 +736,17 @@ function renderReportGrid(report, isReadOnly) {
       dayTags += `<span class="field-day-tag">🌾 יום שדה</span>`;
     }
 
-    const fixed = parseFloat(day.fixedHours || 0);
-    const overtime = parseFloat(day.overtimeHours || 0);
-    const reason = (day.overtimeReason || '').trim();
-    const isExceeded = (reason === 'גיחה' || reason === 'מסע' || reason === 'יום שדה ארוך') ? (fixed + overtime > 14) : (fixed + overtime > 10);
-    const thresholdLimit = (reason === 'גיחה' || reason === 'מסע' || reason === 'יום שדה ארוך') ? '14' : '10';
+    const otFields = extractDayOvertimeFields(day);
+    day.overtimeReason1 = otFields.reason1;
+    day.overtimeReason2 = otFields.reason2;
+    day.overtimeReason = otFields.hasTwoReasons ? `${otFields.reason1} + ${otFields.reason2}` : otFields.reason1;
+    day.overtimeHours1 = otFields.hours1;
+    day.overtimeHours2 = otFields.hours2;
+    day.overtimeHours = otFields.totalOvertime;
+
+    const isExceeded = isDailyHoursExceeded(day);
+    const thresholdLimit = hasHighThresholdOvertimeReason(day) ? '14' : '10';
+    const showSecondReasonSelect = Boolean(otFields.reason1 || otFields.reason2);
 
     tr.innerHTML = `
       <td style="text-align:center; font-weight:700;">${day.dayOfMonth}</td>
@@ -612,30 +787,64 @@ function renderReportGrid(report, isReadOnly) {
         </select>
       </td>
       <td>
-        <div style="position:relative;">
-          <input 
-            type="number" 
-            step="1" 
-            min="0" 
-            max="24" 
-            class="cell-input input-overtime ${isExceeded ? 'cell-overtime-exceeded' : ''}" 
-            data-day-idx="${idx}" 
-            value="${day.overtimeHours !== undefined && day.overtimeHours !== null && day.overtimeHours !== '' ? Math.round(day.overtimeHours) : ''}" 
-            placeholder="0" 
-            ${isReadOnly ? 'disabled' : ''}
-          >
+        <div class="overtime-inputs-container" style="display:flex; flex-direction:column; gap:4px; position:relative;">
+          <div class="overtime-box-1-wrapper" style="position:relative;">
+            <input 
+              type="number" 
+              step="1" 
+              min="0" 
+              max="24" 
+              class="cell-input input-overtime ${isExceeded ? 'cell-overtime-exceeded' : ''}" 
+              data-day-idx="${idx}" 
+              value="${otFields.hours1 > 0 ? otFields.hours1 : ''}" 
+              placeholder="${otFields.hasTwoReasons ? 'שעות (1)' : '0'}" 
+              title="${otFields.hasTwoReasons ? `שעות נוספות עבור: ${otFields.reason1}` : 'שעות נוספות'}"
+              ${isReadOnly ? 'disabled' : ''}
+            >
+          </div>
+          <div class="overtime-box-2-wrapper" data-day-idx="${idx}" style="display:${otFields.hasTwoReasons ? 'block' : 'none'}; position:relative;">
+            <input 
+              type="number" 
+              step="1" 
+              min="0" 
+              max="24" 
+              class="cell-input input-overtime-2 ${isExceeded ? 'cell-overtime-exceeded' : ''}" 
+              data-day-idx="${idx}" 
+              value="${otFields.hours2 > 0 ? otFields.hours2 : ''}" 
+              placeholder="שעות (2)" 
+              title="${otFields.hasTwoReasons ? `שעות נוספות עבור: ${otFields.reason2}` : 'שעות נוספות (סיבה 2)'}"
+              ${isReadOnly ? 'disabled' : ''}
+            >
+          </div>
           ${isExceeded ? `<div class="hours-exceeded-badge">⚠️ חריגה מעל ${thresholdLimit} ש'</div>` : ''}
         </div>
       </td>
       <td>
-        <select 
-            class="cell-input select-overtime-reason" 
-            data-day-idx="${idx}"
-            ${isReadOnly ? 'disabled' : ''}
-        >
-          <option value="">-- בחר סיבה --</option>
-          ${overtimeReasonsList.map(r => `<option value="${r}" ${day.overtimeReason === r ? 'selected' : ''}>${r}</option>`).join('')}
-        </select>
+        <div class="overtime-reasons-container" style="display:flex; flex-direction:column; gap:4px;">
+          <select 
+              class="cell-input select-overtime-reason" 
+              data-day-idx="${idx}"
+              ${isReadOnly ? 'disabled' : ''}
+          >
+            <option value="">-- בחר סיבה --</option>
+            ${overtimeReasonsList.map(r => `<option value="${r}" ${otFields.reason1 === r ? 'selected' : ''}>${r}</option>`).join('')}
+          </select>
+          ${!isReadOnly ? `
+            <button type="button" class="btn-add-second-reason" data-day-idx="${idx}" style="display:${showSecondReasonSelect ? 'none' : 'inline-flex'}; align-items:center; justify-content:center; gap:2px; font-size:0.7rem; color:var(--primary); background:transparent; border:1px dashed var(--outline); border-radius:4px; padding:1px 4px; cursor:pointer;" title="בחירת סיבה שנייה לשעות נוספות (עד 2 סיבות)">
+              + סיבה שנייה
+            </button>
+          ` : ''}
+          <div class="overtime-reason-2-wrapper" data-day-idx="${idx}" style="display:${showSecondReasonSelect ? 'block' : 'none'};">
+            <select 
+                class="cell-input select-overtime-reason-2" 
+                data-day-idx="${idx}"
+                ${isReadOnly ? 'disabled' : ''}
+            >
+              <option value="">-- סיבה שנייה (אופציונלי) --</option>
+              ${overtimeReasonsList.map(r => `<option value="${r}" ${otFields.reason2 === r ? 'selected' : ''}>${r}</option>`).join('')}
+            </select>
+          </div>
+        </div>
       </td>
       <td>
         <input 
@@ -663,6 +872,20 @@ function renderReportGrid(report, isReadOnly) {
 
   // Attach live calculation events
   if (!isReadOnly) {
+    const addReasonBtns = tbody.querySelectorAll('.btn-add-second-reason');
+    addReasonBtns.forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        const dayIdx = parseInt(e.currentTarget.getAttribute('data-day-idx'), 10);
+        if (isNaN(dayIdx)) return;
+        const row = tbody.querySelector(`tr[data-day-idx="${dayIdx}"]`);
+        const reason2Wrapper = row ? row.querySelector('.overtime-reason-2-wrapper') : null;
+        if (reason2Wrapper) {
+          reason2Wrapper.dataset.forceOpen = 'true';
+        }
+        syncDayOvertimeUI(dayIdx);
+      });
+    });
+
     const inputs = tbody.querySelectorAll('input, select');
     inputs.forEach(input => {
       const handleLiveChange = (e) => {
@@ -672,31 +895,28 @@ function renderReportGrid(report, isReadOnly) {
 
         if (el.classList.contains('input-absence')) {
           currentActiveReport.daysData[dayIdx].absenceHours = parseFloat(el.value) || 0;
+          calculateGridTotals();
         } else if (el.classList.contains('select-absence-reason')) {
           currentActiveReport.daysData[dayIdx].absenceReason = el.value;
-        } else if (el.classList.contains('input-overtime')) {
+          calculateGridTotals();
+        } else if (el.classList.contains('input-overtime') || el.classList.contains('input-overtime-2')) {
           // Rule: Only whole hours allowed, no half hours
           let raw = el.value.replace(/[^\d]/g, '');
           if (raw !== el.value) {
             el.value = raw;
           }
-          const intVal = raw !== '' ? parseInt(raw, 10) : 0;
-          currentActiveReport.daysData[dayIdx].overtimeHours = intVal;
-          updateDayThresholdWarning(dayIdx);
-        } else if (el.classList.contains('select-overtime-reason')) {
-          currentActiveReport.daysData[dayIdx].overtimeReason = el.value;
-          updateDayThresholdWarning(dayIdx);
+          syncDayOvertimeUI(dayIdx);
+        } else if (el.classList.contains('select-overtime-reason') || el.classList.contains('select-overtime-reason-2')) {
+          syncDayOvertimeUI(dayIdx);
         } else if (el.classList.contains('input-grade-class')) {
           currentActiveReport.daysData[dayIdx].gradeClass = el.value;
         } else if (el.classList.contains('input-description')) {
           currentActiveReport.daysData[dayIdx].description = el.value;
         }
-
-        calculateGridTotals();
       };
 
       input.addEventListener('input', handleLiveChange);
-      if (input.classList.contains('input-overtime')) {
+      if (input.classList.contains('input-overtime') || input.classList.contains('input-overtime-2')) {
         // Prevent typing decimal point or comma
         input.addEventListener('keydown', (e) => {
           if (e.key === '.' || e.key === ',') {
@@ -704,11 +924,12 @@ function renderReportGrid(report, isReadOnly) {
           }
         });
         input.addEventListener('change', (e) => {
+          const dayIdx = parseInt(e.target.getAttribute('data-day-idx'), 10);
+          if (isNaN(dayIdx)) return;
           let val = Math.round(parseFloat(e.target.value) || 0);
           if (val < 0) val = 0;
           e.target.value = val > 0 ? val : (e.target.value === '0' ? '0' : '');
-          currentActiveReport.daysData[dayIdx].overtimeHours = val;
-          calculateGridTotals();
+          syncDayOvertimeUI(dayIdx);
         });
       }
       if (input.tagName === 'SELECT') {
@@ -718,12 +939,41 @@ function renderReportGrid(report, isReadOnly) {
   }
 }
 
+function updateYearlyPrepSummaryBanner() {
+  if (typeof API === 'undefined' || typeof API.getTeacherYearlyPrepHoursSummary !== 'function') return;
+
+  const rep = currentActiveReport || (typeof window !== 'undefined' ? window.currentActiveReport : null);
+  const teacherId = (rep && rep.teacherId) || (currentTeacher && currentTeacher.id) || '';
+  const refYear = (rep && rep.year) || selectedYear || new Date().getFullYear();
+  const refMonth = (rep && rep.month) || selectedMonth || (new Date().getMonth() + 1);
+
+  const summary = API.getTeacherYearlyPrepHoursSummary(teacherId, refYear, refMonth, rep);
+  const bannerHtml = API.renderYearlyPrepHoursBannerHtml(summary);
+
+  const modalBannerEl = document.getElementById('modal-yearly-prep-summary');
+  if (modalBannerEl) {
+    modalBannerEl.innerHTML = bannerHtml;
+  }
+
+  const dashBannerEl = document.getElementById('dashboard-yearly-prep-summary');
+  if (dashBannerEl) {
+    const dashSummary = API.getTeacherYearlyPrepHoursSummary(
+      (currentTeacher && currentTeacher.id) || teacherId,
+      selectedYear || refYear,
+      selectedMonth || refMonth,
+      rep
+    );
+    dashBannerEl.innerHTML = API.renderYearlyPrepHoursBannerHtml(dashSummary);
+  }
+}
+
 function calculateGridTotals() {
   let totalAbsence = 0;
   let totalOvertime = 0;
 
-  if (currentActiveReport && currentActiveReport.daysData) {
-    currentActiveReport.daysData.forEach(d => {
+  const rep = currentActiveReport || (typeof window !== 'undefined' ? window.currentActiveReport : null);
+  if (rep && rep.daysData) {
+    rep.daysData.forEach(d => {
       totalAbsence += parseFloat(d.absenceHours || 0);
       totalOvertime += Math.round(parseFloat(d.overtimeHours || 0));
     });
@@ -733,72 +983,131 @@ function calculateGridTotals() {
   const otEl = document.getElementById('grid-total-overtime');
   if (abEl) abEl.textContent = totalAbsence.toFixed(1).replace('.0', '');
   if (otEl) otEl.textContent = String(Math.round(totalOvertime));
+
+  updateYearlyPrepSummaryBanner();
 }
 
-function handleFileUpload(files) {
-  if (!files || files.length === 0) return;
+let isUploadingAttachments = false;
 
-  for (let i = 0; i < files.length; i++) {
-    const file = files[i];
-    if (file.size > 10 * 1024 * 1024) {
-      showToast(`הקובץ ${file.name} חורג ממגבלת 10MB`, 'error');
-      continue;
-    }
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('שגיאה בקריאת הקובץ'));
+    reader.readAsDataURL(file);
+  });
+}
 
-    const sizeStr = file.size > 1024 * 1024 
-      ? `${(file.size / (1024 * 1024)).toFixed(1)} MB` 
-      : `${Math.round(file.size / 1024)} KB`;
+async function handleFileUpload(files) {
+  if (!files || files.length === 0 || !currentActiveReport) return;
 
-    currentActiveReport.attachments = currentActiveReport.attachments || [];
-    currentActiveReport.attachments.push({
-      name: file.name,
-      size: sizeStr,
-      type: file.type || 'application/pdf',
-      uploadDate: new Date().toISOString().slice(0, 10)
-    });
+  if (!currentActiveReport.id) {
+    currentActiveReport.id = `REP-${currentActiveReport.year}-${String(currentActiveReport.month).padStart(2, '0')}-${Date.now().toString().slice(-4)}`;
   }
 
-  renderAttachmentsList(currentActiveReport, false);
-  showToast('הקבצים צורפו בהצלחה לדוח', 'success');
+  isUploadingAttachments = true;
+  const submitBtn = document.getElementById('btn-submit-report');
+  if (submitBtn) submitBtn.disabled = true;
+
+  let addedCount = 0;
+
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      if (file.size > 10 * 1024 * 1024) {
+        showToast(`הקובץ ${file.name} חורג ממגבלת 10MB`, 'error');
+        continue;
+      }
+
+      const sizeStr = file.size > 1024 * 1024
+        ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
+        : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+
+      const uploadDateStr = new Date().toISOString().slice(0, 10);
+      const dataUrl = await readFileAsDataUrl(file);
+
+      const savedAtt = await API.uploadAttachment(currentActiveReport.id, {
+        name: file.name,
+        size: sizeStr,
+        sizeBytes: file.size,
+        type: file.type || 'application/pdf',
+        uploadDate: uploadDateStr,
+        dataUrl
+      });
+
+      currentActiveReport.attachments = currentActiveReport.attachments || [];
+      currentActiveReport.attachments.push(savedAtt);
+      addedCount++;
+    }
+
+    if (addedCount > 0) {
+      if (typeof window !== 'undefined') window.currentActiveReport = currentActiveReport;
+      renderAttachmentsList(currentActiveReport, false);
+      saveCurrentReportDraft(false);
+      showToast('הקבצים הועלו ונשמרו בדוח בהצלחה!', 'success');
+    }
+  } catch (err) {
+    console.error('File upload error:', err);
+    showToast('שגיאה בצירוף הקובץ לדוח', 'error');
+  } finally {
+    isUploadingAttachments = false;
+    if (submitBtn && (currentActiveReport.status === 'draft' || currentActiveReport.status === 'returned')) {
+      submitBtn.disabled = false;
+    }
+  }
 }
 
 function renderAttachmentsList(report, isReadOnly) {
   const container = document.getElementById('report-attachments-list');
+  if (!container) return;
   container.innerHTML = '';
 
-  const attachments = report.attachments || [];
+  const attachments = (report && Array.isArray(report.attachments)) ? report.attachments : [];
   if (attachments.length === 0) {
     container.innerHTML = `<span class="text-muted" style="font-size:0.8125rem;">לא צורפו נספחים לדוח זה</span>`;
     return;
   }
 
+  const reportIdStr = String((report && report.id) || '').replace(/'/g, "\\'");
+
   attachments.forEach((att, idx) => {
     const item = document.createElement('div');
     item.className = 'attachment-item';
+    const fileName = att.name || att.original_filename || 'נספח';
+    const fileSize = att.size || '';
+    const uploadDate = att.uploadDate || (att.uploaded_at ? String(att.uploaded_at).slice(0, 10) : '');
+
     item.innerHTML = `
-      <div class="attachment-info">
+      <div class="attachment-info" style="cursor:pointer;" onclick="openReportAttachment('${reportIdStr}', ${idx})" title="לחץ לפתיחת הקובץ">
         <span class="attachment-icon">📁</span>
         <div>
-          <div class="attachment-name">${att.name}</div>
-          <div class="attachment-size">${att.size} • הועלה ב-${att.uploadDate}</div>
+          <div class="attachment-name" style="color:var(--primary); text-decoration:underline;">${fileName}</div>
+          <div class="attachment-size">${fileSize}${uploadDate ? ` • הועלה ב-${uploadDate}` : ''}</div>
         </div>
       </div>
-      ${!isReadOnly ? `
-        <button type="button" class="btn btn-outline-danger btn-sm" onclick="removeAttachment(${idx})">
-          הסר
+      <div style="display:flex; gap:6px; align-items:center;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="openReportAttachment('${reportIdStr}', ${idx})">
+          👁️ צפה בקובץ
         </button>
-      ` : `
-        <span class="badge badge-approved">צורף</span>
-      `}
+        ${!isReadOnly ? `
+          <button type="button" class="btn btn-outline-danger btn-sm" onclick="removeAttachment(${idx})">
+            הסר
+          </button>
+        ` : `
+          <span class="badge badge-approved">צורף</span>
+        `}
+      </div>
     `;
     container.appendChild(item);
   });
 }
 
 function removeAttachment(index) {
-  if (currentActiveReport && currentActiveReport.attachments) {
+  if (currentActiveReport && Array.isArray(currentActiveReport.attachments)) {
     currentActiveReport.attachments.splice(index, 1);
+    if (typeof window !== 'undefined') window.currentActiveReport = currentActiveReport;
     renderAttachmentsList(currentActiveReport, false);
+    saveCurrentReportDraft(false);
   }
 }
 
@@ -808,19 +1117,32 @@ function saveCurrentReportDraft(showFeedback = true) {
   // Enforce integer whole hours for overtime
   if (currentActiveReport.daysData) {
     currentActiveReport.daysData.forEach(d => {
-      d.overtimeHours = d.overtimeHours !== undefined && d.overtimeHours !== null && d.overtimeHours !== ''
-        ? Math.round(Number(d.overtimeHours) || 0)
-        : 0;
+      const hasTwo = Boolean((d.overtimeReason1 || '').trim() && (d.overtimeReason2 || '').trim());
+      if (hasTwo) {
+        d.overtimeHours1 = Math.round(Number(d.overtimeHours1) || 0);
+        d.overtimeHours2 = Math.round(Number(d.overtimeHours2) || 0);
+        d.overtimeHours = d.overtimeHours1 + d.overtimeHours2;
+        d.overtimeReason = `${d.overtimeReason1.trim()} + ${d.overtimeReason2.trim()}`;
+      } else {
+        d.overtimeHours = d.overtimeHours !== undefined && d.overtimeHours !== null && d.overtimeHours !== ''
+          ? Math.round(Number(d.overtimeHours) || 0)
+          : 0;
+        d.overtimeHours1 = d.overtimeHours;
+        d.overtimeHours2 = 0;
+      }
     });
   }
 
   const saved = API.saveReport(currentActiveReport);
   currentActiveReport.id = saved.id;
+  if (typeof window !== 'undefined') window.currentActiveReport = currentActiveReport;
 
   const autoSaveText = document.getElementById('auto-save-text');
-  const now = new Date();
-  const timeStr = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
-  autoSaveText.textContent = `נשמר אוטומטית ב-${timeStr}`;
+  if (autoSaveText) {
+    const now = new Date();
+    const timeStr = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
+    autoSaveText.textContent = `נשמר אוטומטית ב-${timeStr}`;
+  }
 
   if (showFeedback) {
     showToast('טיוטת הדוח נשמרה בהצלחה!', 'info');
@@ -829,6 +1151,11 @@ function saveCurrentReportDraft(showFeedback = true) {
 }
 
 function submitCurrentReport() {
+  if (isUploadingAttachments) {
+    showToast('נא להמתין לסיום העלאת הקבצים המצורפים לפני הגשת הדוח', 'info');
+    return;
+  }
+
   if (currentActiveReport && currentActiveReport.year && currentActiveReport.month) {
     const elig = checkReportSubmissionEligibility(currentActiveReport.year, currentActiveReport.month);
     if (!elig.allowed) {
@@ -840,9 +1167,19 @@ function submitCurrentReport() {
   // Enforce integer whole hours for overtime
   if (currentActiveReport && currentActiveReport.daysData) {
     currentActiveReport.daysData.forEach(d => {
-      d.overtimeHours = d.overtimeHours !== undefined && d.overtimeHours !== null && d.overtimeHours !== ''
-        ? Math.round(Number(d.overtimeHours) || 0)
-        : 0;
+      const hasTwo = Boolean((d.overtimeReason1 || '').trim() && (d.overtimeReason2 || '').trim());
+      if (hasTwo) {
+        d.overtimeHours1 = Math.round(Number(d.overtimeHours1) || 0);
+        d.overtimeHours2 = Math.round(Number(d.overtimeHours2) || 0);
+        d.overtimeHours = d.overtimeHours1 + d.overtimeHours2;
+        d.overtimeReason = `${d.overtimeReason1.trim()} + ${d.overtimeReason2.trim()}`;
+      } else {
+        d.overtimeHours = d.overtimeHours !== undefined && d.overtimeHours !== null && d.overtimeHours !== ''
+          ? Math.round(Number(d.overtimeHours) || 0)
+          : 0;
+        d.overtimeHours1 = d.overtimeHours;
+        d.overtimeHours2 = 0;
+      }
     });
   }
 
@@ -864,30 +1201,28 @@ function submitCurrentReport() {
   const submitBtn = document.getElementById('btn-submit-report');
   if (submitBtn) {
     submitBtn.disabled = true;
-    submitBtn.innerHTML = '<div class="spinner"></div><span>מגיש דוח ושולח מייל למנהל/ת...</span>';
+    submitBtn.innerHTML = '<div class="spinner"></div><span>מגיש דוח ומפיק קישור לאישור מנהל/ת...</span>';
   }
 
-  // Save report and submit to principal
+  // Save report locally first (skipRemote: true to avoid concurrent PUT race), then submit to principal
   setTimeout(async () => {
     try {
-      const saved = API.saveReport(currentActiveReport);
+      const freshTeacher = (currentTeacher && currentTeacher.id && API.getUserById(currentTeacher.id)) || currentTeacher;
+      if (freshTeacher) {
+        currentTeacher = { ...currentTeacher, ...freshTeacher };
+      }
+
+      const saved = API.saveReport(currentActiveReport, { skipRemote: true });
       const submittedReport = API.submitReportToPrincipal(saved.id, currentTeacher) || saved;
 
       clearInterval(autoSaveInterval);
       closeModal('monthly-report-modal');
       loadTeacherDashboardData();
 
-      const principalEmail = (currentTeacher && (currentTeacher.principalEmail || currentTeacher.principal_email)) || 
-                             submittedReport.principalEmail || 
-                             'shalah.system.reports@gmail.com';
-      
-      // Automatically send email notification to principal via Firebase Email Extension
-      await API.sendAutomaticPrincipalEmail(submittedReport, currentTeacher);
+      showToast('הדוח ננעל והוגש בהצלחה! הופק קישור לשליחה למנהל/ת לצורך אישור הדוח', 'success');
 
-      showToast(`הדוח ננעל והוגש בהצלחה! קישור לאישור הדוח נשלח אוטומטית למייל המנהל/ת (${principalEmail})`, 'success');
-
-      // Open principal review backup link modal
-      openPrincipalEmailDispatchModal(submittedReport);
+      // Open principal review link modal so the teacher can copy/send the link to the principal
+      openPrincipalEmailDispatchModal(API.getReportById(submittedReport.id) || submittedReport);
     } catch (err) {
       showToast(err.message || 'שגיאה בעת הגשת הדוח', 'error');
     } finally {
@@ -909,7 +1244,7 @@ function downloadReportPDF(reportId) {
 }
 
 // ==========================================================================
-// Principal Review Link Generation & Backup Dispatch
+// Principal Review Link Generation & Sharing
 // ==========================================================================
 let currentDispatchReport = null;
 let currentDispatchUrl = '';
@@ -927,14 +1262,11 @@ function openPrincipalEmailDispatchModal(report) {
     urlInput.value = reviewUrl;
   }
 
-  const pEmail = (teacher && (teacher.principalEmail || teacher.principal_email)) || 
-                 report.principalEmail || 
-                 report.principal_email || 
-                 'כתובת המייל המוגדרת במערכת';
-                 
+  const principalName = (teacher && teacher.principalName) || report.principalName || 'מנהל/ת בית הספר';
+
   const noticeEl = document.getElementById('dispatch-modal-email-notice');
   if (noticeEl) {
-    noticeEl.innerHTML = `נשלחה הודעת דוא"ל עם קישור ישיר לאישור וחתימה אל תיבת המנהל/ת (<strong>${pEmail}</strong>).`;
+    noticeEl.innerHTML = `הופק קישור ישיר לאישור וחתימה עבור <strong>${principalName}</strong>. אנא העתק את הקישור ושלח אותו למנהל/ת לצורך אישור הדוח.`;
   }
 
   const infoEl = document.getElementById('dispatch-modal-report-info');
@@ -1151,8 +1483,11 @@ if (typeof window !== 'undefined') {
   window.initMonthSelector = initMonthSelector;
   window.isDailyHoursExceeded = isDailyHoursExceeded;
   window.updateDayThresholdWarning = updateDayThresholdWarning;
+  window.syncDayOvertimeUI = syncDayOvertimeUI;
+  window.extractDayOvertimeFields = extractDayOvertimeFields;
   window.renderReportGrid = renderReportGrid;
   window.calculateGridTotals = calculateGridTotals;
+  window.updateYearlyPrepSummaryBanner = updateYearlyPrepSummaryBanner;
   window.openReportModal = openReportModal;
   window.saveCurrentReportDraft = saveCurrentReportDraft;
   window.submitCurrentReport = submitCurrentReport;
@@ -1173,4 +1508,14 @@ if (typeof window !== 'undefined') {
 
 window.addEventListener('shalah:reports-synced', () => {
   if (typeof loadTeacherDashboardData === 'function') loadTeacherDashboardData();
+});
+
+window.addEventListener('shalah:users-synced', () => {
+  if (currentTeacher && currentTeacher.id && typeof API !== 'undefined' && API.getUserById) {
+    const synced = API.getUserById(currentTeacher.id);
+    if (synced) {
+      currentTeacher = { ...currentTeacher, ...synced };
+      if (typeof populateTeacherHeader === 'function') populateTeacherHeader(currentTeacher);
+    }
+  }
 });

@@ -199,13 +199,15 @@ router.post('/approve/:token', async (req, res) => {
 
     if (report && db) {
       const pName = principal_name || report.assigned_principal_name || 'מנהל/ת בית הספר';
+      const alreadySupervisorApproved = ['supervisor_approved', 'pending_admin', 'supervisor_edited', 'approved_paid', 'approved_for_payment'].includes(report.status);
+      const nextStatus = alreadySupervisorApproved ? report.status : 'principal_approved';
       db.prepare(`
         UPDATE reports SET
-          status = 'principal_approved',
+          status = ?,
           principal_notes = ?,
           updated_at = ?
         WHERE id = ?
-      `).run(notes || null, now, report.id);
+      `).run(nextStatus, notes || null, now, report.id);
 
       db.prepare(`
         INSERT INTO audit_logs (id, report_id, action, performed_by_user_id, performed_by_name, details, timestamp)
@@ -238,7 +240,13 @@ router.post('/approve/:token', async (req, res) => {
 
       if (fsReport) {
         const pName = principal_name || fsReport.principalName || 'מנהל/ת בית הספר';
-        fsReport.status = 'pending_supervisor';
+        const alreadySupervisorApproved = Boolean(
+          fsReport.supervisorApprovedAt ||
+          ['pending_admin', 'supervisor_edited', 'approved_paid', 'supervisor_approved'].includes(fsReport.status)
+        );
+        if (!alreadySupervisorApproved) {
+          fsReport.status = 'pending_supervisor';
+        }
         fsReport.principalApprovedAt = new Date().toISOString();
         fsReport.principalRemarks = notes || 'מאושר';
         fsReport.auditHistory = fsReport.auditHistory || [];

@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const crypto = require('crypto');
 const { FirestoreDB } = require('../db/firestore-db');
-const { sendPrincipalApprovalEmail } = require('../services/emailService');
+const { sendPrincipalApprovalEmail, sendPrincipalCustomEmail, isPlaceholderEmail, pickValidPrincipalEmail } = require('../services/emailService');
 const { db } = require('../db/database');
 const { getAvailableMonths, isMonthOpenForReporting, generateMonthDays, HEBREW_DAY_NAMES, HEBREW_MONTH_NAMES } = require('../services/calendarService');
 const { generateSingleReportExcel } = require('../services/excelService');
@@ -104,6 +104,12 @@ router.post('/', async (req, res) => {
     }
     if (Array.isArray(reportData.daysData)) {
       reportData.daysData.forEach(d => {
+        if (d.overtimeHours1 !== undefined && d.overtimeHours1 !== null && d.overtimeHours1 !== '') {
+          d.overtimeHours1 = Math.round(Number(d.overtimeHours1) || 0);
+        }
+        if (d.overtimeHours2 !== undefined && d.overtimeHours2 !== null && d.overtimeHours2 !== '') {
+          d.overtimeHours2 = Math.round(Number(d.overtimeHours2) || 0);
+        }
         if (d.overtimeHours !== undefined && d.overtimeHours !== null && d.overtimeHours !== '') {
           d.overtimeHours = Math.round(Number(d.overtimeHours) || 0);
         } else {
@@ -256,44 +262,68 @@ router.post('/:id/send-principal-email', async (req, res) => {
         const firestoreReport = await FirestoreDB.getReportById(id);
         if (firestoreReport) {
           report = firestoreReport;
-          teacher = await FirestoreDB.getUserById(firestoreReport.teacherId || firestoreReport.user_id);
-          if (teacher) {
-            let needsSave = false;
-            if (!report.principalName && (teacher.principalName || teacher.principal_name)) {
-              report.principalName = teacher.principalName || teacher.principal_name;
-              needsSave = true;
-            }
-            if (!report.principalEmail && (teacher.principalEmail || teacher.principal_email)) {
-              report.principalEmail = teacher.principalEmail || teacher.principal_email;
-              needsSave = true;
-            }
-            if (!report.principalToken && (teacher.principalToken || teacher.schoolCode || report.schoolCode)) {
-              report.principalToken = teacher.principalToken || ('PRINCIPAL_TOKEN_' + (teacher.schoolCode || report.schoolCode));
-              needsSave = true;
-            }
-            if (needsSave) {
-              await FirestoreDB.saveReport(report);
-            }
-          }
+          teacher = await FirestoreDB.getUserById(firestoreReport.teacherId || firestoreReport.user_id || teacherId);
+        } else if (teacherId) {
+          teacher = await FirestoreDB.getUserById(teacherId);
         }
       } catch (fErr) {
         // ignore
       }
+    } else if (!teacher && (report.teacherId || report.user_id || teacherId)) {
+      try {
+        teacher = await FirestoreDB.getUserById(report.teacherId || report.user_id || teacherId);
+      } catch (fErr) {}
     }
 
-    const recipient = targetEmail || (teacher && (teacher.principal_email || teacher.principalEmail)) || (report && (report.principal_email || report.principalEmail)) || 'shalah.system.reports@gmail.com';
-    const mName = monthName || (report && (HEBREW_MONTH_NAMES[report.month - 1] || report.month)) || 'אוגוסט';
+    const recipient = pickValidPrincipalEmail(
+      targetEmail,
+      teacher && (teacher.principalEmail || teacher.principal_email),
+      report && (report.principalEmail || report.principal_email)
+    );
+    const mName = monthName || (report && (HEBREW_MONTH_NAMES[(report.month || 1) - 1] || report.month)) || 'אוגוסט';
     const y = year || (report && report.year) || 2026;
     const tName = teacherName || (teacher && (teacher.full_name || teacher.name)) || (report && (report.teacher_name || report.teacherName)) || 'מורה של"ח';
-    const tId = teacherId || (teacher && (teacher.id_number || teacher.id)) || (report && (report.teacher_id || report.teacherId)) || '';
+    const tId = teacherId || (teacher && (teacher.username || teacher.id || teacher.id_number)) || (report && (report.teacher_id || report.teacherId)) || '';
     const pName = principalName || (teacher && (teacher.principal_name || teacher.principalName)) || (report && (report.principal_name || report.principalName)) || 'מנהל/ת בית הספר';
     const sName = schoolName || (teacher && (teacher.school_name || teacher.schoolName)) || (report && (report.school_name || report.schoolName)) || 'בית הספר';
     const sCode = schoolCode || (teacher && (teacher.school_code || teacher.schoolCode)) || (report && (report.school_code || report.schoolCode)) || '';
     const mun = municipality || (teacher && teacher.municipality) || (report && report.municipality) || '';
     const dist = district || (teacher && teacher.district) || (report && report.district) || 'מרכז';
-    const scope = jobScope || (teacher && (teacher.job_percentage || teacher.jobScope)) || 100;
+    const scope = jobScope || (teacher && (teacher.job_percentage || teacher.jobScope)) || (report && report.jobScope) || 100;
     const derivedToken = principalToken || (report && (report.principal_token || report.principalToken)) || (teacher && teacher.principalToken) || (sCode ? 'PRINCIPAL_TOKEN_' + sCode : 'PRINCIPAL_TOKEN_SCHOOL');
-    const link = reviewUrl || `https://shalah-hours-2026.web.app/principal.html?token=${derivedToken}&reportId=${id}`;
+    const link = reviewUrl || `https://shalah-hours-2026.web.app/principal.html?token=${encodeURIComponent(derivedToken)}&reportId=${encodeURIComponent(id)}`;
+
+    // Compute hours and breakdown from report.daysData if not passed in body
+    let regHours = totalRegularHours !== undefined ? totalRegularHours : (report && report.totalFixedHours) || 0;
+    let otHours = totalOvertimeHours !== undefined ? totalOvertimeHours : (report && report.totalOvertimeHours) || 0;
+    let absHours = totalAbsenceHours !== undefined ? totalAbsenceHours : (report && report.totalAbsenceHours) || 0;
+    let otBreakdown = Array.isArray(overtimeBreakdown) ? overtimeBreakdown : [];
+
+    if (report && Array.isArray(report.daysData) && otBreakdown.length === 0) {
+      let calcReg = 0;
+      let calcOt = 0;
+      let calcAbs = 0;
+      report.daysData.forEach(d => {
+        calcReg += parseFloat(d.fixedHours || 0);
+        const ot = parseFloat(d.overtimeHours || 0);
+        calcOt += ot;
+        calcAbs += parseFloat(d.absenceHours || 0);
+        if (ot > 0 || d.isFieldDay) {
+          otBreakdown.push({
+            dayOfMonth: d.dayOfMonth,
+            dayName: d.dayName,
+            dateStr: d.dateStr || `${d.dayOfMonth}/${report.month}/${report.year}`,
+            overtimeHours: ot,
+            overtimeReason: d.overtimeReason || (d.isFieldDay ? 'יום שדה' : 'שעות נוספות'),
+            gradeClass: d.gradeClass || '',
+            description: d.description || ''
+          });
+        }
+      });
+      if (totalRegularHours === undefined) regHours = calcReg;
+      if (totalOvertimeHours === undefined) otHours = calcOt;
+      if (totalAbsenceHours === undefined) absHours = calcAbs;
+    }
 
     const emailSubject = `אישור דוח שעות פעילות של"ח – ${tName} – חודש ${mName} ${y}`;
     
@@ -308,10 +338,10 @@ router.post('/:id/send-principal-email', async (req, res) => {
       municipality: mun,
       district: dist,
       jobScope: scope,
-      totalRegularHours: totalRegularHours || 0,
-      totalOvertimeHours: totalOvertimeHours || 0,
-      totalAbsenceHours: totalAbsenceHours || 0,
-      overtimeBreakdown: overtimeBreakdown || [],
+      totalRegularHours: regHours || 0,
+      totalOvertimeHours: otHours || 0,
+      totalAbsenceHours: absHours || 0,
+      overtimeBreakdown: otBreakdown,
       reviewUrl: link
     });
 
@@ -323,11 +353,26 @@ router.post('/:id/send-principal-email', async (req, res) => {
       year: y,
       schoolName: sName,
       schoolCode: sCode,
-      totalRegularHours: totalRegularHours || 0,
-      totalOvertimeHours: totalOvertimeHours || 0,
-      totalAbsenceHours: totalAbsenceHours || 0,
+      totalRegularHours: regHours || 0,
+      totalOvertimeHours: otHours || 0,
+      totalAbsenceHours: absHours || 0,
       reviewUrl: link
     });
+
+    // 1. Send email directly via Nodemailer (Gmail SMTP)
+    let smtpInfo = null;
+    let smtpError = null;
+    try {
+      smtpInfo = await sendPrincipalCustomEmail({
+        to: recipient,
+        subject: emailSubject,
+        text: emailPlainText,
+        html: emailHtml
+      });
+    } catch (mailErr) {
+      smtpError = mailErr;
+      console.error(`Nodemailer SMTP error sending to ${recipient} for report ${id}:`, mailErr.message);
+    }
 
     const mailDocument = {
       to: [recipient],
@@ -343,10 +388,22 @@ router.post('/:id/send-principal-email', async (req, res) => {
       month: mName,
       year: y,
       reviewUrl: link,
+      delivery: smtpInfo
+        ? {
+            state: 'SUCCESS',
+            messageId: smtpInfo.messageId || null,
+            response: smtpInfo.response || 'OK',
+            endTime: new Date().toISOString()
+          }
+        : {
+            state: 'ERROR',
+            error: smtpError ? smtpError.message : 'Unknown SMTP error',
+            endTime: new Date().toISOString()
+          },
       createdAt: new Date().toISOString()
     };
 
-    // 1. Write to Firestore 'mail' collection (Firebase Trigger Email Extension)
+    // 2. Record in Firestore 'mail' collection and update report metadata
     let firestoreDocId = `mail_${Date.now()}`;
     try {
       const { db: firestoreDb, admin } = require('../db/firestore-db');
@@ -357,24 +414,46 @@ router.post('/:id/send-principal-email', async (req, res) => {
         });
         firestoreDocId = ref.id;
       }
+      if (report && report.id) {
+        report.principalName = pName;
+        if (!isPlaceholderEmail(recipient)) {
+          report.principalEmail = recipient;
+        }
+        report.principalToken = derivedToken;
+        report.lastEmailSentTo = recipient;
+        report.lastEmailSentAt = new Date().toISOString();
+        report.mailDocId = firestoreDocId;
+        await FirestoreDB.saveReport(report);
+      }
     } catch (fErr) {
-      console.warn('Firestore mail collection notice:', fErr.message);
+      console.warn('Firestore mail/report update notice:', fErr.message);
     }
 
-    // 2. Add audit log
+    // 3. Add audit log
     try {
       const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
       if (typeof db.prepare === 'function') {
         db.prepare(`
           INSERT INTO audit_logs (id, report_id, action, performed_by_user_id, performed_by_name, details, timestamp)
           VALUES (?, ?, 'sent_principal_email', ?, ?, ?, ?)
-        `).run(`aud_${crypto.randomUUID()}`, id, (teacher && teacher.id) || id, tName, `שליחה אוטומטית של קישור אישור מנהל/ת אל ${recipient} (Firestore Mail Doc: ${firestoreDocId})`, now);
+        `).run(`aud_${crypto.randomUUID()}`, id, (teacher && teacher.id) || id, tName, `שליחה אוטומטית של קישור אישור מנהל/ת אל ${recipient} (Mail Doc: ${firestoreDocId})`, now);
       }
     } catch (e) {}
 
+    if (smtpError && !smtpInfo) {
+      return res.status(502).json({
+        success: false,
+        error: `שגיאה בשליחת המייל אל ${recipient}: ${smtpError.message}`,
+        mailDocId: firestoreDocId,
+        reviewUrl: link
+      });
+    }
+
     return res.json({
       success: true,
-      message: `הודעת אישור נשלחה אוטומטית למייל המנהל/ת (${recipient}) באמצעות Firebase Email Extension`,
+      message: `הודעת אישור נשלחה בהצלחה למייל המנהל/ת (${recipient})`,
+      recipient,
+      messageId: smtpInfo ? smtpInfo.messageId : null,
       mailDocId: firestoreDocId,
       reviewUrl: link
     });

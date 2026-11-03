@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>לוח בקרה ממונה מחוזי (רונן) – מחוז מרכז – מערכת דיווח שעות של"ח</title>
+  <title>לוח בקרה ממונה מחוזי – מערכת דיווח שעות של"ח</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@300;400;500;600;700&display=swap" rel="stylesheet">
@@ -118,16 +118,16 @@
       <div class="page-header-content">
         <div>
           <div class="breadcrumb">
-            <span>מחוז מרכז</span>
+            <span id="admin-breadcrumb-district">מחוז מרכז</span>
             <span class="breadcrumb-sep">/</span>
             <span>תחום של"ח וידיעת הארץ</span>
           </div>
-          <h1 class="page-title">לוח בקרה ממונה מחוזי – רונן (מחוז מרכז)</h1>
+          <h1 class="page-title" id="admin-page-title">לוח בקרה ממונה מחוזי</h1>
           <p class="page-subtitle">צפייה מרוכזת בדוחות השעות, אישור סופי לתשלום וניהול צוות המורים והמנחים במחוז</p>
         </div>
         <div class="flex gap-sm flex-wrap">
           <button type="button" class="btn btn-secondary" onclick="exportMasterReports()">
-            <span>ייצוא דוחות מחוז מרכז לאקסל</span>
+            <span id="admin-export-btn-label">ייצוא דוחות המחוז לאקסל</span>
           </button>
         </div>
       </div>
@@ -140,7 +140,7 @@
         <div class="stat-details">
           <span class="stat-label">סך דוחות במחוז</span>
           <span class="stat-value" id="admin-stat-total-reports">4</span>
-          <span class="stat-desc">מחוז מרכז</span>
+          <span class="stat-desc" id="admin-stat-district-desc">מחוז מרכז</span>
         </div>
       </div>
 
@@ -176,14 +176,14 @@
     <div class="card mb-4">
       <div class="card-header">
         <h3 class="card-title">
-          <span>מאגר דוחות שעות – מחוז מרכז</span>
+          <span id="admin-reports-card-title">מאגר דוחות שעות</span>
         </h3>
         <div class="flex items-center gap-sm flex-wrap">
           <input type="text" id="admin-search" class="form-control" placeholder="חיפוש לפי מורה, שם משתמש, בי&quot;ס או מנחה..." style="width: 300px; height: 38px;">
           
           <select id="admin-status-filter" class="form-select" style="width: 220px; height: 38px;">
             <option value="all">כל הסטטוסים</option>
-            <option value="pending_admin">ממתין לאישור ממונה (רונן)</option>
+            <option value="pending_admin">ממתין לאישור ממונה</option>
             <option value="supervisor_edited">עודכן ע"י מנחה</option>
             <option value="pending_supervisor">בבדיקת מנחה</option>
             <option value="pending_principal">באישור מנהל</option>
@@ -223,7 +223,7 @@
       <div class="card-header flex justify-between items-center">
         <div>
           <h3 class="card-title">
-            <span>ניהול צוות ומורשים – מורים ומנחים (מחוז מרכז)</span>
+            <span id="admin-roster-card-title">ניהול צוות ומורשים – מורים ומנחים</span>
           </h3>
           <span class="text-muted" style="font-size:0.8125rem;">רשימת המורים והמנחים הרשומים במחוז עם שיוך מנחה ופרטי גישה</span>
         </div>
@@ -275,6 +275,9 @@
       </div>
 
       <div class="modal-body">
+        <!-- Cumulative School-Year Preparation Hours Summary at Top of Report -->
+        <div id="admin-yearly-prep-summary" class="mb-2"></div>
+
         <div class="grid grid-3 mb-3">
           <div class="card" style="padding:16px;">
             <span class="text-muted" style="font-size:0.8125rem;">פרטי מורה ומוסד:</span>
@@ -435,7 +438,7 @@
           </div>
 
           <div class="alert alert-info" style="font-size:0.8125rem; padding:8px 12px; margin-top:8px;">
-            המורה ישויך אוטומטית ל<strong>מחוז מרכז</strong> ותוגדר לו מערכת שעות שבועית ברירת-מחדל.
+            המורה ישויך אוטומטית ל<strong id="add-teacher-district-label">מחוז מרכז</strong> ותוגדר לו מערכת שעות שבועית ברירת-מחדל.
           </div>
         </div>
         <div class="modal-footer">
@@ -456,7 +459,7 @@
       <div class="modal-header">
         <div>
           <h3 class="modal-title">הוספת מנחה מחוזי חדש</h3>
-          <span class="text-muted" style="font-size:0.8125rem;">הזנת פרטי המנחה והגדרת הרשאות גישה למחוז מרכז</span>
+          <span class="text-muted" id="add-supervisor-district-subtitle" style="font-size:0.8125rem;">הזנת פרטי המנחה והגדרת הרשאות גישה למחוז</span>
         </div>
         <button type="button" class="modal-close-btn" onclick="closeModal('admin-add-supervisor-modal')">&times;</button>
       </div>
@@ -571,7 +574,7 @@
           <div class="grid grid-2 gap-sm mb-2">
             <div class="form-group">
               <label class="form-label" for="edit-user-first-name">
-                <span>שם פרטי:</span>
+                <span>שם פרטי / שם מלא:</span>
                 <span class="required">*</span>
               </label>
               <input type="text" id="edit-user-first-name" class="form-control" required>
@@ -579,9 +582,8 @@
             <div class="form-group">
               <label class="form-label" for="edit-user-last-name">
                 <span>שם משפחה:</span>
-                <span class="required">*</span>
               </label>
-              <input type="text" id="edit-user-last-name" class="form-control" required>
+              <input type="text" id="edit-user-last-name" class="form-control">
             </div>
           </div>
 
@@ -591,7 +593,7 @@
                 <span>שם משתמש:</span>
                 <span class="required">*</span>
               </label>
-              <input type="text" id="edit-user-username" class="form-control" required maxlength="25">
+              <input type="text" id="edit-user-username" class="form-control" required>
             </div>
             <div class="form-group">
               <label class="form-label" for="edit-user-password">
@@ -635,7 +637,7 @@
               <label class="form-label" for="edit-user-email">
                 <span>דוא"ל:</span>
               </label>
-              <input type="email" id="edit-user-email" class="form-control">
+              <input type="text" id="edit-user-email" class="form-control">
             </div>
             <div class="form-group">
               <label class="form-label" for="edit-user-phone">
@@ -647,15 +649,30 @@
               <label class="form-label" for="edit-user-district">
                 <span>מחוז:</span>
               </label>
-              <input type="text" id="edit-user-district" class="form-control" readonly style="background:#f4f4f4;">
+              <select id="edit-user-district" class="form-control form-select">
+                <option value="מרכז">מרכז</option>
+                <option value="צפון">צפון</option>
+                <option value="דרום">דרום</option>
+                <option value="ירושלים">ירושלים</option>
+                <option value="תל אביב">תל אביב</option>
+                <option value="חיפה">חיפה</option>
+                <option value="התיישבותי">המינהל לחינוך התיישבותי</option>
+                <option value="חרדי">מחוז חרדי</option>
+                <option value="ארצי">ארצי</option>
+              </select>
             </div>
           </div>
         </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" onclick="closeModal('admin-edit-user-modal')">ביטול</button>
-          <button type="submit" id="btn-update-user" class="btn btn-primary">
-            <span>שמור שינויים</span>
+        <div class="modal-footer flex justify-between" style="width:100%;">
+          <button type="button" class="btn btn-outline-danger" onclick="promptDeleteUserFromAdminEdit()">
+            <span>🗑️ מחק משתמש</span>
           </button>
+          <div class="flex gap-xs">
+            <button type="button" class="btn btn-secondary" onclick="closeModal('admin-edit-user-modal')">ביטול</button>
+            <button type="submit" id="btn-update-user" class="btn btn-primary">
+              <span>שמור שינויים</span>
+            </button>
+          </div>
         </div>
       </form>
     </div>
@@ -664,8 +681,8 @@
   <!-- Universal Footer Mount -->
   <div id="gov-footer-mount"></div>
 
-  <script src="js/api.js?v=1792100000000"></script>
-  <script src="js/auth.js?v=1792100000000"></script>
-  <script src="js/admin.js?v=1792100000000"></script>
+  <script src="js/api.js?v=1794500000000"></script>
+  <script src="js/auth.js?v=1794500000000"></script>
+  <script src="js/admin.js?v=1794500000000"></script>
 </body>
 </html>

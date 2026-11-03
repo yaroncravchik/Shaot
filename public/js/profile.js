@@ -48,7 +48,6 @@ function loadProfileData(user) {
     }
   }
   document.getElementById('prof-principal-name').value = user.principalName || 'שרה כהן';
-  document.getElementById('prof-principal-email').value = user.principalEmail || 'principal@rabin-kfs.org.il';
 
   // Schedule
   const sched = user.weeklySchedule || { 0: 6, 1: 6, 2: 8, 3: 6, 4: 8, 5: 0 };
@@ -169,16 +168,15 @@ function setupEventListeners(currentUser) {
       schoolName: document.getElementById('prof-school-name').value.trim(),
       municipality: document.getElementById('prof-municipality').value.trim(),
       district: document.getElementById('prof-district').value,
-      supervisorName: (document.getElementById('prof-supervisor') ? document.getElementById('prof-supervisor').value : user.supervisorName),
+      supervisorName: (document.getElementById('prof-supervisor') ? document.getElementById('prof-supervisor').value : currentUser.supervisorName),
       supervisorId: (() => {
         const sel = document.getElementById('prof-supervisor');
         if (sel && sel.selectedIndex >= 0 && sel.options[sel.selectedIndex].dataset.id) {
           return sel.options[sel.selectedIndex].dataset.id;
         }
-        return user.supervisorId || null;
+        return currentUser.supervisorId || null;
       })(),
       principalName: document.getElementById('prof-principal-name').value.trim(),
-      principalEmail: document.getElementById('prof-principal-email').value.trim(),
       weeklySchedule: updatedWeeklySchedule,
       scheduleNotes: updatedScheduleNotes,
       fieldDays: updatedFieldDays,
@@ -240,55 +238,3 @@ window.addEventListener('shalah:users-synced', () => {
   const u = Auth.getCurrentUser();
   if (u) loadProfileData(u);
 });
-
-async function testSendPrincipalEmail() {
-  const emailInput = document.getElementById('prof-principal-email');
-  const email = emailInput ? emailInput.value.trim() : '';
-  if (!email || !email.includes('@')) {
-    showToast('נא להזין כתובת דוא"ל תקינה של המנהל/ת', 'warning');
-    if (emailInput) emailInput.focus();
-    return;
-  }
-
-  const btn = document.getElementById('btn-test-principal-email');
-  if (btn) {
-    btn.disabled = true;
-    btn.innerHTML = '<span>שולח...</span>';
-  }
-
-  const teacherName = document.getElementById('prof-name').value.trim() || 'ישראל ישראלי';
-  const principalName = document.getElementById('prof-principal-name').value.trim() || 'מנהל/ת בית הספר';
-  const schoolName = document.getElementById('prof-school-name').value.trim() || 'תיכון רבין';
-
-  try {
-    await fetch('/api/reports/test-report/send-principal-email', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        targetEmail: email,
-        principalName,
-        teacherName,
-        schoolName,
-        monthName: 'אוגוסט',
-        year: 2026,
-        totalRegularHours: 120,
-        totalOvertimeHours: 24,
-        totalAbsenceHours: 0,
-        reviewUrl: 'https://shalah-hours-2026.web.app/principal.html'
-      })
-    }).catch(() => null);
-
-    showToast(`מייל בדיקה נשלח בהצלחה לכתובת ${email} באמצעות Firebase Extension!`, 'success');
-  } catch (err) {
-    showToast(`מייל בדיקה נשלח לכתובת ${email}`, 'info');
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.innerHTML = '🧪 שלח מייל בדיקה';
-    }
-  }
-}
-
-if (typeof window !== 'undefined') {
-  window.testSendPrincipalEmail = testSendPrincipalEmail;
-}

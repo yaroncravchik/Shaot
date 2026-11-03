@@ -39,8 +39,8 @@ router.post('/login', async (req, res) => {
       console.warn('Firestore login check warning:', fsErr.message);
     }
 
-    // 2. Fallback to local DB if user not found in Firestore
-    if (!user) {
+    // 2. Fallback to local DB only if Firestore was unreachable
+    if (!user && !firestoreChecked) {
       try {
         const cleanSecret = loginSecret.replace(/[- ]/g, '');
         const cleanIdPlain = loginId.replace(/[- ]/g, '');
@@ -54,13 +54,13 @@ router.post('/login', async (req, res) => {
             try {
               localUser = db.prepare(`
                 SELECT * FROM users
-                WHERE (id_number = ? OR phone = ? OR full_name = ? OR name = ? OR id = ?)
-              `).get(cand, cand, cand, cand, cand);
+                WHERE (id_number = ? OR full_name = ? OR name = ? OR id = ?)
+              `).get(cand, cand, cand, cand);
             } catch (qErr) {
               localUser = db.prepare(`
                 SELECT * FROM users
-                WHERE (id_number = ? OR phone = ? OR full_name = ? OR id = ?)
-              `).get(cand, cand, cand, cand);
+                WHERE (id_number = ? OR full_name = ? OR id = ?)
+              `).get(cand, cand, cand);
             }
             if (localUser) break;
           }
@@ -114,10 +114,11 @@ router.post('/login', async (req, res) => {
       });
     }
 
-    // Normalize user response fields for web app
+    // Normalize user response fields for web app while preserving all profile fields
     const normalizedUser = {
+      ...user,
       id: user.id || user.id_number,
-      id_number: user.id_number || user.id,
+      id_number: user.username || user.id || user.id_number,
       username: user.username || user.id || user.id_number,
       name: user.name || user.full_name || '',
       full_name: user.full_name || user.name || '',
