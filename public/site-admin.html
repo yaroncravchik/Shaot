@@ -11,8 +11,8 @@
   <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
   
   <!-- Stylesheets -->
-  <link rel="stylesheet" href="css/style.css?v=1794500000000">
-  <link rel="stylesheet" href="css/components.css?v=1794500000000">
+  <link rel="stylesheet" href="css/style.css?v=1796000000000">
+  <link rel="stylesheet" href="css/components.css?v=1796000000000">
 
   <style>
     .tab-btn {
@@ -250,7 +250,7 @@
           <table class="gov-table table-compact" id="site-admin-users-table">
             <thead>
               <tr>
-                <th style="width:42px; text-align:center;">#</th>
+                <th style="width:36px; text-align:center;">#</th>
                 <th>שם מלא</th>
                 <th>שם משתמש</th>
                 <th>סיסמא</th>
@@ -258,7 +258,7 @@
                 <th>מחוז</th>
                 <th>מוסד חינוכי</th>
                 <th>מנחה משויך</th>
-                <th class="sticky-actions-col" style="text-align:center; min-width:155px;">עריכה / הסרה</th>
+                <th class="sticky-actions-col" style="text-align:center; width:130px;">עריכה / הסרה</th>
               </tr>
             </thead>
             <tbody id="site-admin-users-tbody">
@@ -329,7 +329,7 @@
           <table class="gov-table table-compact" id="site-admin-reports-table">
             <thead>
               <tr>
-                <th style="width:42px;">#</th>
+                <th style="width:36px;">#</th>
                 <th>שם המורה</th>
                 <th>שם משתמש</th>
                 <th>מוסד חינוכי</th>
@@ -339,7 +339,7 @@
                 <th style="text-align:center;">היעדרות</th>
                 <th>סטטוס</th>
                 <th>מזהה חתימה</th>
-                <th class="sticky-actions-col" style="text-align:center; min-width:190px;">פעולות</th>
+                <th class="sticky-actions-col" style="text-align:center; width:165px;">פעולות</th>
               </tr>
             </thead>
             <tbody id="site-admin-reports-tbody">
@@ -769,17 +769,17 @@
 
         <!-- Days Table -->
         <div class="table-container mb-3" style="max-height:350px; overflow-y:auto;">
-          <table class="gov-table" style="font-size:0.8125rem;">
+          <table class="gov-table table-compact" style="font-size:0.8125rem; table-layout:fixed;">
             <thead>
               <tr>
-                <th style="width:40px;">יום</th>
-                <th style="width:120px;">יום בשבוע ומועדי חופשה</th>
-                <th style="text-align:center;">שעות קבועות</th>
-                <th style="text-align:center;">היעדרות</th>
-                <th>סיבת היעדרות</th>
-                <th style="text-align:center;">שעות נוספות</th>
-                <th>סיבת שעות נוספות</th>
-                <th>פעילות / כיתה</th>
+                <th style="width:6%; text-align:center;">יום</th>
+                <th style="width:16%;">יום בשבוע ומועדי חופשה</th>
+                <th style="width:10%; text-align:center;">שעות קבועות</th>
+                <th style="width:9%; text-align:center;">היעדרות</th>
+                <th style="width:13%;">סיבת היעדרות</th>
+                <th style="width:10%; text-align:center;">שעות נוספות</th>
+                <th style="width:15%;">סיבת שעות נוספות</th>
+                <th style="width:21%;">פעילות / כיתה</th>
               </tr>
             </thead>
             <tbody id="view-rep-days-tbody">
@@ -1016,8 +1016,11 @@
   <div id="gov-footer-mount"></div>
 
   <!-- Scripts -->
-  <script src="js/api.js?v=1794500000000"></script>
-  <script src="js/auth.js?v=1794500000000"></script>
-  <script src="js/site-admin.js?v=1794500000000"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="js/firebase-auth-client.js?v=1802000000000"></script>
+  <script src="js/api.js?v=1796000000000"></script>
+  <script src="js/auth.js?v=1796000000000"></script>
+  <script src="js/site-admin.js?v=1796000000000"></script>
 </body>
 </html>

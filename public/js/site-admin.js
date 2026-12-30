@@ -182,8 +182,8 @@ function renderReportsTable(reports) {
       <td style="text-align:center; color:${rep.totalAbsenceHours > 0 ? '#dc3545' : 'inherit'}; font-weight:${rep.totalAbsenceHours > 0 ? '700' : 'normal'};">${rep.totalAbsenceHours || 0}</td>
       <td><span class="badge ${statusMeta.badgeClass}">${statusMeta.label}</span></td>
       <td style="font-size:0.8125rem;">${rep.signatureId ? `<code style="font-size:0.75rem; color:#2e7d32; font-weight:700;">${rep.signatureId}</code>` : '<span class="text-muted">—</span>'}</td>
-      <td class="sticky-actions-col" style="text-align:center; white-space:nowrap;">
-        <div class="flex items-center justify-center gap-xs">
+      <td class="sticky-actions-col" style="text-align:center;">
+        <div class="flex items-center justify-center gap-xs" style="flex-wrap:wrap; gap:4px;">
           <button type="button" class="btn btn-sm btn-secondary" title="צפייה בפרטי הדוח" onclick="viewReportDetails('${rep.id}')" style="padding:4px 8px; font-size:0.75rem;">
             👁️ צפייה
           </button>
@@ -471,8 +471,8 @@ function renderUsersTable(users) {
         ${u.schoolCode ? `<div style="font-size:0.75rem; color:var(--on-surface-variant);">סמל: ${u.schoolCode}</div>` : ''}
       </td>
       <td>${u.supervisorName || '<span class="text-muted">—</span>'}</td>
-      <td class="sticky-actions-col" style="text-align:center; white-space:nowrap;">
-        <div class="flex items-center justify-center gap-xs">
+      <td class="sticky-actions-col" style="text-align:center;">
+        <div class="flex items-center justify-center gap-xs" style="flex-wrap:wrap; gap:4px;">
           <button type="button" class="btn btn-sm btn-outline-primary" title="עריכת משתמש" onclick="openEditUserModal('${safeUserKey}')" style="padding:4px 10px; font-size:0.78rem; font-weight:600;">
             ✏️ ערוך
           </button>

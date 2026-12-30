@@ -6,12 +6,14 @@
 const { onRequest } = require('firebase-functions/v2/https');
 const express = require('express');
 const cors = require('cors');
+const { buildCorsOptions, getAllowedOrigins } = require('./config/corsConfig');
+const { verifyFirebaseToken, requireRole } = require('./middleware/authMiddleware');
 
 const app = express();
 const apiRouter = express.Router();
 
-// CORS Middleware
-app.use(cors({ origin: true, credentials: true }));
+// Restricted CORS Middleware (official Firebase Hosting domains + localhost)
+app.use(cors(buildCorsOptions()));
 
 // Body Parsers
 app.use(express.json({ limit: '15mb' }));
@@ -20,13 +22,13 @@ app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 // Register all API routes on apiRouter with lazy loading for instant startup
 apiRouter.use('/auth', (req, res, next) => require('./routes/auth')(req, res, next));
 apiRouter.use('/users', (req, res, next) => require('./routes/users')(req, res, next));
-apiRouter.use('/profile', (req, res, next) => require('./routes/profile')(req, res, next));
+apiRouter.use('/profile', verifyFirebaseToken, (req, res, next) => require('./routes/profile')(req, res, next));
 apiRouter.use('/reports', (req, res, next) => require('./routes/reports')(req, res, next));
 apiRouter.use('/principal', (req, res, next) => require('./routes/principal')(req, res, next));
-apiRouter.use('/supervisor', (req, res, next) => require('./routes/supervisor')(req, res, next));
-apiRouter.use('/admin', (req, res, next) => require('./routes/admin')(req, res, next));
+apiRouter.use('/supervisor', verifyFirebaseToken, requireRole('supervisor', 'admin', 'site_admin', 'superadmin'), (req, res, next) => require('./routes/supervisor')(req, res, next));
+apiRouter.use('/admin', verifyFirebaseToken, requireRole('admin', 'site_admin', 'superadmin'), (req, res, next) => require('./routes/admin')(req, res, next));
 apiRouter.use('/verify', (req, res, next) => require('./routes/verify')(req, res, next));
-apiRouter.use('/upload', (req, res, next) => require('./routes/upload')(req, res, next));
+apiRouter.use('/upload', verifyFirebaseToken, (req, res, next) => require('./routes/upload')(req, res, next));
 
 // Health check endpoint
 apiRouter.get('/health', (req, res) => {
@@ -62,7 +64,7 @@ app.use((err, req, res, next) => {
 // Export Cloud Function v2
 exports.api = onRequest({
   region: 'me-west1',
-  cors: true,
+  cors: getAllowedOrigins(),
   invoker: 'public',
   maxInstances: 10,
   minInstances: 0,

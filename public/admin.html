@@ -7,29 +7,29 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=1791755000000">
-  <link rel="stylesheet" href="css/components.css?v=1791755000000">
+  <link rel="stylesheet" href="css/style.css?v=1800000000000">
+  <link rel="stylesheet" href="css/components.css?v=1800000000000">
   <style>
     .admin-container {
-      max-width: 1240px;
+      max-width: 1440px;
     }
     .table-compact {
       font-size: 0.8125rem;
     }
     .table-compact th {
-      padding: 6px 8px;
-      font-size: 0.78125rem;
-      white-space: nowrap;
+      padding: 6px 6px;
+      font-size: 0.75rem;
+      white-space: normal;
       text-align: right;
     }
     .table-compact td {
-      padding: 6px 8px;
+      padding: 5px 6px;
       font-size: 0.8125rem;
       vertical-align: middle;
       text-align: right;
     }
     .table-compact .badge {
-      font-size: 0.75rem;
+      font-size: 0.72rem;
       padding: 2px 6px;
       white-space: nowrap;
     }
@@ -39,13 +39,13 @@
       white-space: nowrap;
     }
     .table-compact .btn-sm {
-      padding: 3px 8px;
-      font-size: 0.78125rem;
+      padding: 3px 6px;
+      font-size: 0.75rem;
       line-height: 1.2;
       white-space: nowrap;
     }
     .table-compact .cell-truncate {
-      max-width: 125px;
+      max-width: 150px;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -105,6 +105,22 @@
       font-weight: 600;
       color: var(--on-surface);
     }
+    .admin-report-checkbox,
+    #admin-select-all-reports {
+      width: 16px;
+      height: 16px;
+      cursor: pointer;
+      accent-color: var(--primary, #0c3058);
+      vertical-align: middle;
+    }
+    .admin-report-checkbox:disabled,
+    #admin-select-all-reports:disabled {
+      cursor: not-allowed;
+      opacity: 0.4;
+    }
+    tr.row-selected {
+      background-color: #eef6ff !important;
+    }
   </style>
 </head>
 <body>
@@ -126,6 +142,9 @@
           <p class="page-subtitle">צפייה מרוכזת בדוחות השעות, אישור סופי לתשלום וניהול צוות המורים והמנחים במחוז</p>
         </div>
         <div class="flex gap-sm flex-wrap">
+          <button type="button" id="admin-change-password-btn" class="btn btn-secondary" onclick="Auth.openChangePasswordModal()" title="שינוי סיסמת הכניסה האישית למערכת">
+            <span>🔑 שינוי סיסמה</span>
+          </button>
           <button type="button" class="btn btn-secondary" onclick="exportMasterReports()">
             <span id="admin-export-btn-label">ייצוא דוחות המחוז לאקסל</span>
           </button>
@@ -179,12 +198,18 @@
           <span id="admin-reports-card-title">מאגר דוחות שעות</span>
         </h3>
         <div class="flex items-center gap-sm flex-wrap">
+          <button type="button" id="btn-bulk-approve-reports" class="btn btn-success btn-sm" onclick="bulkAdminApproveReports()" disabled title="סמן דוחות בטבלה כדי לאשר את כולם בלחיצה אחת" style="height: 38px; padding: 0 14px; font-size: 0.875rem; font-weight: 600; display: inline-flex; align-items: center; gap: 6px;">
+            <span>✓ אישור דוחות מסומנים</span>
+            <span id="admin-selected-count-badge" class="badge" style="background:rgba(255,255,255,0.25); color:#fff; font-size:0.75rem; padding:2px 7px; display:none;">0</span>
+          </button>
+          <button type="button" id="btn-clear-selected-reports" class="btn btn-secondary btn-sm" onclick="clearAdminReportSelection()" style="height: 38px; padding: 0 10px; font-size: 0.8125rem; display:none;" title="נקה את כל הסימונים">
+            <span>✕ נקה בחירה</span>
+          </button>
           <input type="text" id="admin-search" class="form-control" placeholder="חיפוש לפי מורה, שם משתמש, בי&quot;ס או מנחה..." style="width: 300px; height: 38px;">
           
           <select id="admin-status-filter" class="form-select" style="width: 220px; height: 38px;">
             <option value="all">כל הסטטוסים</option>
             <option value="pending_admin">ממתין לאישור ממונה</option>
-            <option value="supervisor_edited">עודכן ע"י מנחה</option>
             <option value="pending_supervisor">בבדיקת מנחה</option>
             <option value="pending_principal">באישור מנהל</option>
             <option value="approved_paid">אושר לתשלום וחתום</option>
@@ -198,6 +223,9 @@
           <table class="gov-table table-compact">
             <thead>
               <tr>
+                <th style="width:36px; text-align:center;">
+                  <input type="checkbox" id="admin-select-all-reports" title="בחר את כל הדוחות הניתנים לאישור" aria-label="בחר הכל" onchange="toggleSelectAllAdminReports(this.checked)">
+                </th>
                 <th style="width:75px;">מזהה</th>
                 <th>שם המורה</th>
                 <th style="width:50px;">מחוז</th>
@@ -206,7 +234,6 @@
                 <th style="width:85px;">חודש</th>
                 <th>סטטוס</th>
                 <th style="width:75px;">שעות נוספות</th>
-                <th style="width:115px;">חתימה</th>
                 <th style="text-align:center; width:130px;">צפייה ואישור</th>
               </tr>
             </thead>
@@ -215,6 +242,7 @@
             </tbody>
           </table>
         </div>
+        <div id="admin-reports-pagination" class="pagination-bar" style="display:none;"></div>
       </div>
     </div>
 
@@ -315,16 +343,16 @@
               <table class="gov-table" id="admin-m-days-table" style="font-size:0.8125rem;">
                 <thead>
                   <tr>
-                    <th style="width:45px; text-align:center;">יום</th>
-                    <th style="width:130px; text-align:center;">יום בשבוע ומועדי חופשה</th>
-                    <th style="width:75px; text-align:center;">קבועות</th>
-                    <th style="width:75px; text-align:center;">היעדרות</th>
-                    <th style="width:115px; text-align:center;">סיבת היעדרות</th>
-                    <th style="width:75px; text-align:center;">נוספות</th>
-                    <th style="width:115px; text-align:center;">סיבת שעות נוספות</th>
-                    <th style="width:85px; text-align:center;">כיתה/שכבה</th>
-                    <th style="min-width:140px; text-align:right;">פירוט פעילות</th>
-                    <th style="width:110px; text-align:center;">עריכת מנחה</th>
+                    <th style="width:5%; text-align:center;">יום</th>
+                    <th style="width:13%; text-align:center;">יום בשבוע ומועדי חופשה</th>
+                    <th style="width:7%; text-align:center;">קבועות</th>
+                    <th style="width:7%; text-align:center;">היעדרות</th>
+                    <th style="width:11%; text-align:center;">סיבת היעדרות</th>
+                    <th style="width:7%; text-align:center;">נוספות</th>
+                    <th style="width:12%; text-align:center;">סיבת שעות נוספות</th>
+                    <th style="width:8%; text-align:center;">כיתה/שכבה</th>
+                    <th style="width:20%; text-align:right;">פירוט פעילות</th>
+                    <th style="width:10%; text-align:center;">עריכת מנחה</th>
                   </tr>
                 </thead>
                 <tbody id="admin-m-days-tbody">
@@ -678,11 +706,131 @@
     </div>
   </div>
 
+  <!-- ==========================================================================
+       MODAL 5: EXPORT EXCEL OPTIONS (אפשרויות ייצוא דוח אקסל לממונה)
+       ========================================================================== -->
+  <div class="modal-backdrop" id="admin-export-excel-modal">
+    <div class="modal-container" style="max-width:560px;">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title">ייצוא דוחות מאושרים לאקסל</h3>
+          <span class="text-muted" id="admin-export-modal-subtitle" style="font-size:0.8125rem;">בחר את טווח הדוחות שאושרו על ידי הממונה לייצוא</span>
+        </div>
+        <button type="button" class="modal-close-btn" onclick="closeModal('admin-export-excel-modal')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="mb-3" style="font-size:0.875rem; color:var(--on-surface-variant);">
+          קובץ האקסל יכלול עבור כל דוח מאושר את <strong>שם המורה</strong>, <strong>התאריכים בחודש בהם דווחו שעות נוספות</strong> ו<strong>כמה שעות נוספות דווחו בכל יום כזה</strong>.
+        </p>
+
+        <div class="flex flex-col gap-sm" style="display:flex; flex-direction:column; gap:12px;">
+          <label for="export-mode-last-30" style="display:flex; align-items:flex-start; gap:10px; padding:12px 14px; border:1.5px solid var(--outline, #ced4da); border-radius:8px; cursor:pointer; background:#f8fafc;">
+            <input type="radio" name="admin-export-mode" id="export-mode-last-30" value="last_30_days" checked onchange="updateAdminExportPreview()" style="margin-top:4px;">
+            <div style="flex:1;">
+              <div style="font-weight:700; color:var(--on-surface, #0c3058); font-size:0.9375rem;">
+                דוחות שאושרו על ידי הממונה ב-30 הימים האחרונים
+              </div>
+              <div class="text-muted" id="export-mode-last-30-desc" style="font-size:0.8125rem; margin-top:2px;">
+                כל הדוחות שאושרו לתשלום ב-30 הימים האחרונים
+              </div>
+            </div>
+          </label>
+
+          <label for="export-mode-since-last" style="display:flex; align-items:flex-start; gap:10px; padding:12px 14px; border:1.5px solid var(--outline, #ced4da); border-radius:8px; cursor:pointer; background:#f8fafc;">
+            <input type="radio" name="admin-export-mode" id="export-mode-since-last" value="since_last_export" onchange="updateAdminExportPreview()" style="margin-top:4px;">
+            <div style="flex:1;">
+              <div style="font-weight:700; color:var(--on-surface, #0c3058); font-size:0.9375rem;">
+                דוחות שאושרו על ידי הממונה מאז הפעם האחרונה שהופק דוח אקסל
+              </div>
+              <div class="text-muted" id="export-mode-since-last-desc" style="font-size:0.8125rem; margin-top:2px;">
+                דוחות חדשים שאושרו מאז הייצוא האחרון
+              </div>
+            </div>
+          </label>
+        </div>
+
+        <div id="admin-export-summary-box" style="margin-top:16px; padding:10px 14px; border-radius:8px; background:#eef6ff; border:1px solid #b8daff; font-size:0.84375rem; color:#0c3058;">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="closeModal('admin-export-excel-modal')">ביטול</button>
+        <button type="button" id="btn-confirm-admin-export" class="btn btn-primary" onclick="confirmAdminExcelExport()">
+          <span>📥 הפק והורד דוח אקסל</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Change Password Modal -->
+  <div class="modal-backdrop" id="modal-change-password" style="z-index: 10060;">
+    <div class="modal-container" style="max-width: 480px;">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title" id="cp-modal-title">🔑 שינוי סיסמת כניסה</h3>
+          <span class="text-muted" id="cp-modal-subtitle" style="font-size:0.8125rem;">עדכון סיסמת הכניסה האישית למערכת של"ח</span>
+        </div>
+        <button type="button" class="modal-close-btn" onclick="closeChangePasswordModal()">&times;</button>
+      </div>
+      <form id="form-change-password" onsubmit="handleChangePasswordSubmit(event)">
+        <div class="modal-body">
+          <div class="card mb-3" style="padding: 12px 14px; background: #f8fafc; border: 1px solid var(--outline, #dee2e6);">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <span class="text-muted" style="font-size:0.8125rem;">משתמש מחובר:</span>
+              <strong id="cp-user-name" style="color:#0c3058; font-size:0.9375rem;">—</strong>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <span class="text-muted" style="font-size:0.8125rem;">תפקיד:</span>
+              <span id="cp-user-role" class="badge badge-primary" style="font-size:0.75rem;">—</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <span class="text-muted" style="font-size:0.8125rem;">שם משתמש לכניסה:</span>
+              <code id="cp-username-display" style="background:#e8f4fd; color:#0c3058; padding:2px 8px; border-radius:4px; font-weight:700; font-size:0.875rem;">—</code>
+            </div>
+          </div>
+
+          <div class="form-group mb-2">
+            <label class="form-label" for="cp-current-password">
+              <span>סיסמה נוכחית:</span>
+            </label>
+            <input type="text" id="cp-current-password" class="form-control cell-readonly" readonly style="background:#f1f5f9; font-family:monospace; font-weight:600;">
+          </div>
+
+          <div class="form-group mb-2">
+            <label class="form-label" for="cp-new-password">
+              <span>סיסמה חדשה לכניסה:</span>
+              <span class="required">*</span>
+            </label>
+            <input type="text" id="cp-new-password" class="form-control" required placeholder="הזן סיסמה חדשה..." autocomplete="new-password">
+            <small class="text-muted" style="display:block; margin-top:4px; font-size:0.75rem;">
+              הסיסמה החדשה תשמש אותך בכל כניסה עתידית למערכת
+            </small>
+          </div>
+
+          <div class="form-group mb-2">
+            <label class="form-label" for="cp-confirm-password">
+              <span>אימות סיסמה חדשה:</span>
+            </label>
+            <input type="text" id="cp-confirm-password" class="form-control" placeholder="הזן שוב את הסיסמה החדשה..." autocomplete="new-password">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeChangePasswordModal()">ביטול</button>
+          <button type="submit" id="btn-save-password" class="btn btn-primary">
+            <span>💾 שמור סיסמה חדשה</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Universal Footer Mount -->
   <div id="gov-footer-mount"></div>
 
-  <script src="js/api.js?v=1794500000000"></script>
-  <script src="js/auth.js?v=1794500000000"></script>
-  <script src="js/admin.js?v=1794500000000"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="js/firebase-auth-client.js?v=1802000000000"></script>
+  <script src="js/api.js?v=1800000000000"></script>
+  <script src="js/auth.js?v=1800000000000"></script>
+  <script src="js/admin.js?v=1800000000000"></script>
 </body>
 </html>

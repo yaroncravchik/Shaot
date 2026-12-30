@@ -7,8 +7,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=1794500000000">
-  <link rel="stylesheet" href="css/components.css?v=1794500000000">
+  <link rel="stylesheet" href="css/style.css?v=1800000000000">
+  <link rel="stylesheet" href="css/components.css?v=1800000000000">
 </head>
 <body>
 
@@ -26,9 +26,12 @@
             <span id="sup-district-crumb">מחוז מרכז</span>
           </div>
           <h1 class="page-title" id="sup-page-title">לוח בקרה ואישור דוחות – מנחה מחוזי</h1>
-          <p class="page-subtitle">בדיקה, עריכת שעות ישירה, מעקב מורי של"ח ואישור דוחות להעברה לממונה</p>
+          <p class="page-subtitle">בדיקה, עריכה ישירה של שעות ותיאור פעילות, מעקב מורי של"ח ואישור דוחות להעברה לממונה</p>
         </div>
-        <div class="flex gap-sm">
+        <div class="flex gap-sm flex-wrap">
+          <button type="button" id="sup-change-password-btn" class="btn btn-secondary" onclick="Auth.openChangePasswordModal()" title="שינוי סיסמת הכניסה האישית למערכת">
+            <span>🔑 שינוי סיסמה</span>
+          </button>
           <button type="button" class="btn btn-secondary" onclick="exportDistrictReports()">
             <span>📥 ייצוא מחוזי לאקסל</span>
           </button>
@@ -61,7 +64,7 @@
         <div class="stat-details">
           <span class="stat-label">דוחות עם עריכת מנחה</span>
           <span class="stat-value" id="sup-stat-edited">1</span>
-          <span class="stat-desc">שעות עודכנו ישירות</span>
+          <span class="stat-desc">שעות או פירוט פעילות עודכנו ישירות</span>
         </div>
       </div>
 
@@ -98,7 +101,7 @@
 
       <div class="card-body" style="padding:0;">
         <div class="table-responsive" style="margin:0;">
-          <table class="gov-table">
+          <table class="gov-table table-compact">
             <thead>
               <tr>
                 <th>שם המורה</th>
@@ -117,6 +120,7 @@
             </tbody>
           </table>
         </div>
+        <div id="sup-reports-pagination" class="pagination-bar" style="display:none;"></div>
       </div>
     </div>
 
@@ -140,10 +144,10 @@
 
       <div class="card-body" style="padding:0;">
         <div class="table-responsive" style="margin:0;">
-          <table class="gov-table">
+          <table class="gov-table table-compact">
             <thead>
               <tr>
-                <th style="width: 40px; text-align: center;">#</th>
+                <th style="width: 36px; text-align: center;">#</th>
                 <th>שם המורה</th>
                 <th>שם משתמש</th>
                 <th>סיסמה</th>
@@ -173,7 +177,7 @@
         <div>
           <h2 class="modal-title" id="sup-modal-title">בדיקת דוח מורה – ישראל ישראלי (אוגוסט 2026)</h2>
           <span class="text-muted" style="font-size:0.8125rem;">
-            עריכת שעות ישירה: שינוי שעות בשדות יצבע אותן באדום ויעדכן את סיכום הדוח
+            עריכה ישירה: שינוי שעות נוספות או פירוט הפעילות בשדות יצבע אותם באדום ויעדכן את הדוח
           </span>
         </div>
         <button type="button" class="modal-close-btn" onclick="closeModal('supervisor-review-modal')">&times;</button>
@@ -183,8 +187,17 @@
         <!-- Cumulative School-Year Preparation Hours Summary at Top of Report -->
         <div id="sup-yearly-prep-summary" class="mb-2"></div>
 
+        <!-- Admin Approved Read-Only Lock Banner -->
+        <div id="sup-admin-locked-banner" class="banner-alert banner-warning" style="display:none; margin-bottom:16px;">
+          <div class="banner-alert-icon">🔒</div>
+          <div class="banner-alert-content">
+            <strong>מצב צפייה בלבד – הדוח אושר ע"י הממונה:</strong>
+            לאחר אישור הממונה לא ניתן לבצע שינויים, להחזיר לתיקון או לאשר מחדש את הדוח.
+          </div>
+        </div>
+
         <!-- Direct Editing Policy Helper Banner -->
-        <div class="banner-alert banner-info" style="margin-bottom:16px;">
+        <div id="sup-edit-policy-banner" class="banner-alert banner-info" style="margin-bottom:16px;">
           <div class="banner-alert-icon">ℹ️</div>
           <div class="banner-alert-content">
             <strong>מדיניות עריכה מול החזרה (סעיף 3 ב-PRD):</strong>
@@ -196,17 +209,19 @@
           <table class="gov-table" id="sup-review-grid-table">
             <thead style="position:sticky; top:0; z-index:10;">
               <tr>
-                <th style="width: 45px; text-align: center;">יום</th>
-                <th style="width: 130px; text-align: center;">יום בשבוע ומועדי חופשה</th>
-                <th style="width: 85px; text-align: center;">שעות קבועות</th>
-                <th style="width: 80px; text-align: center;">שעות היעדרות</th>
-                <th style="width: 125px; text-align: center;">סיבת היעדרות</th>
-                <th style="width: 110px; text-align: center;">
-                  שעות נוספות<br><small style="color:var(--primary); font-weight:bold;">(עריכה ישירה ✏️)</small>
+                <th style="width: 5%; text-align: center;">יום</th>
+                <th style="width: 14%; text-align: center;">יום בשבוע ומועדי חופשה</th>
+                <th style="width: 8%; text-align: center;">שעות קבועות</th>
+                <th style="width: 8%; text-align: center;">שעות היעדרות</th>
+                <th style="width: 12%; text-align: center;">סיבת היעדרות</th>
+                <th style="width: 10%; text-align: center;">
+                  שעות נוספות<br><small style="color:var(--primary); font-weight:bold;">(עריכה ✏️)</small>
                 </th>
-                <th style="width: 135px; text-align: center;">סיבת שעות נוספות</th>
-                <th style="width: 95px; text-align: center;">שכבה/כיתה</th>
-                <th style="min-width: 160px; text-align: right;">פירוט הפעילות</th>
+                <th style="width: 14%; text-align: center;">סיבת שעות נוספות</th>
+                <th style="width: 9%; text-align: center;">שכבה/כיתה</th>
+                <th style="width: 20%; text-align: right;">
+                  פירוט הפעילות<br><small style="color:var(--primary); font-weight:bold;">(עריכה ✏️)</small>
+                </th>
               </tr>
             </thead>
             <tbody id="sup-review-grid-tbody">
@@ -241,7 +256,10 @@
 
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" onclick="closeModal('supervisor-review-modal')">סגירה</button>
-        <button type="button" class="btn btn-danger" onclick="handleSupervisorReturn()">
+        <button type="button" id="sup-btn-save-edits" class="btn btn-primary" onclick="handleSupervisorSaveEdits()">
+          <span>💾 שמור שינויים</span>
+        </button>
+        <button type="button" id="sup-btn-return" class="btn btn-danger" onclick="handleSupervisorReturn()">
           <span>↩️ החזר למורה לתיקון</span>
         </button>
         <button type="button" id="sup-btn-approve" class="btn btn-success btn-lg" onclick="handleSupervisorApprove()">
@@ -251,11 +269,76 @@
     </div>
   </div>
 
+  <!-- Change Password Modal -->
+  <div class="modal-backdrop" id="modal-change-password" style="z-index: 10060;">
+    <div class="modal-container" style="max-width: 480px;">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title" id="cp-modal-title">🔑 שינוי סיסמת כניסה</h3>
+          <span class="text-muted" id="cp-modal-subtitle" style="font-size:0.8125rem;">עדכון סיסמת הכניסה האישית למערכת של"ח</span>
+        </div>
+        <button type="button" class="modal-close-btn" onclick="closeChangePasswordModal()">&times;</button>
+      </div>
+      <form id="form-change-password" onsubmit="handleChangePasswordSubmit(event)">
+        <div class="modal-body">
+          <div class="card mb-3" style="padding: 12px 14px; background: #f8fafc; border: 1px solid var(--outline, #dee2e6);">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <span class="text-muted" style="font-size:0.8125rem;">משתמש מחובר:</span>
+              <strong id="cp-user-name" style="color:#0c3058; font-size:0.9375rem;">—</strong>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <span class="text-muted" style="font-size:0.8125rem;">תפקיד:</span>
+              <span id="cp-user-role" class="badge badge-primary" style="font-size:0.75rem;">—</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <span class="text-muted" style="font-size:0.8125rem;">שם משתמש לכניסה:</span>
+              <code id="cp-username-display" style="background:#e8f4fd; color:#0c3058; padding:2px 8px; border-radius:4px; font-weight:700; font-size:0.875rem;">—</code>
+            </div>
+          </div>
+
+          <div class="form-group mb-2">
+            <label class="form-label" for="cp-current-password">
+              <span>סיסמה נוכחית:</span>
+            </label>
+            <input type="text" id="cp-current-password" class="form-control cell-readonly" readonly style="background:#f1f5f9; font-family:monospace; font-weight:600;">
+          </div>
+
+          <div class="form-group mb-2">
+            <label class="form-label" for="cp-new-password">
+              <span>סיסמה חדשה לכניסה:</span>
+              <span class="required">*</span>
+            </label>
+            <input type="text" id="cp-new-password" class="form-control" required placeholder="הזן סיסמה חדשה..." autocomplete="new-password">
+            <small class="text-muted" style="display:block; margin-top:4px; font-size:0.75rem;">
+              הסיסמה החדשה תשמש אותך בכל כניסה עתידית למערכת
+            </small>
+          </div>
+
+          <div class="form-group mb-2">
+            <label class="form-label" for="cp-confirm-password">
+              <span>אימות סיסמה חדשה:</span>
+            </label>
+            <input type="text" id="cp-confirm-password" class="form-control" placeholder="הזן שוב את הסיסמה החדשה..." autocomplete="new-password">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeChangePasswordModal()">ביטול</button>
+          <button type="submit" id="btn-save-password" class="btn btn-primary">
+            <span>💾 שמור סיסמה חדשה</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Universal Footer Mount -->
   <div id="gov-footer-mount"></div>
 
-  <script src="js/api.js?v=1794500000000"></script>
-  <script src="js/auth.js?v=1794500000000"></script>
-  <script src="js/supervisor.js?v=1794500000000"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="js/firebase-auth-client.js?v=1802000000000"></script>
+  <script src="js/api.js?v=1800000000000"></script>
+  <script src="js/auth.js?v=1800000000000"></script>
+  <script src="js/supervisor.js?v=1800000000000"></script>
 </body>
 </html>

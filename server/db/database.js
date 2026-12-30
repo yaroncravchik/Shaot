@@ -178,6 +178,7 @@ function initSchema() {
       supervisor_edited INTEGER NOT NULL DEFAULT 0,
       original_overtime_hours REAL,
       original_absence_hours REAL,
+      original_activity_description TEXT,
       supervisor_note TEXT,
       FOREIGN KEY (report_id) REFERENCES reports(id) ON DELETE CASCADE,
       UNIQUE(report_id, day_number)
@@ -215,6 +216,12 @@ function initSchema() {
 
   try {
     dbWrapper.exec('ALTER TABLE users ADD COLUMN password TEXT;');
+  } catch (e) {
+    // Column already exists
+  }
+
+  try {
+    dbWrapper.exec('ALTER TABLE report_days ADD COLUMN original_activity_description TEXT;');
   } catch (e) {
     // Column already exists
   }

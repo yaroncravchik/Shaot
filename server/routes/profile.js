@@ -69,6 +69,7 @@ router.put('/:userId', (req, res) => {
       UPDATE users SET
         full_name = COALESCE(?, full_name),
         phone = COALESCE(?, phone),
+        password = COALESCE(?, password),
         email = COALESCE(?, email),
         school_code = COALESCE(?, school_code),
         school_name = COALESCE(?, school_name),
@@ -84,6 +85,7 @@ router.put('/:userId', (req, res) => {
     `).run(
       body.full_name,
       body.phone,
+      body.password,
       body.email,
       body.school_code,
       body.school_name,

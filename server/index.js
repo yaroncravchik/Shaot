@@ -7,6 +7,8 @@ const express = require('express');
 const path = require('path');
 const fs = require('fs');
 const cors = require('cors');
+const { buildCorsOptions } = require('../functions/config/corsConfig');
+const { verifyFirebaseToken, requireRole } = require('../functions/middleware/authMiddleware');
 
 const { db, initSchema } = require('./db/database');
 const { seed } = require('./db/seed');
@@ -28,11 +30,8 @@ try {
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// CORS Configuration
-app.use(cors({
- origin: true,
- credentials: true
-}));
+// Restricted CORS Configuration (official Firebase Hosting domains + localhost)
+app.use(cors(buildCorsOptions()));
 
 // Body Parsers
 app.use(express.json({ limit: '15mb' }));
@@ -54,13 +53,13 @@ app.use('/uploads', express.static(uploadsDir));
 // Register API Routes
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/users', require('./routes/users'));
-app.use('/api/profile', require('./routes/profile'));
+app.use('/api/profile', verifyFirebaseToken, require('./routes/profile'));
 app.use('/api/reports', require('./routes/reports'));
 app.use('/api/principal', require('./routes/principal'));
-app.use('/api/supervisor', require('./routes/supervisor'));
-app.use('/api/admin', require('./routes/admin'));
+app.use('/api/supervisor', verifyFirebaseToken, requireRole('supervisor', 'admin', 'site_admin', 'superadmin'), require('./routes/supervisor'));
+app.use('/api/admin', verifyFirebaseToken, requireRole('admin', 'site_admin', 'superadmin'), require('./routes/admin'));
 app.use('/api/verify', require('./routes/verify'));
-app.use('/api/upload', require('./routes/upload'));
+app.use('/api/upload', verifyFirebaseToken, require('./routes/upload'));
 
 // Health Check Endpoint
 app.get('/api/health', (req, res) => {

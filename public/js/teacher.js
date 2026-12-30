@@ -7,6 +7,15 @@ const absenceReasonsList = (typeof ABSENCE_REASONS !== 'undefined' ? ABSENCE_REA
 const overtimeReasonsList = ['יום שדה', 'יום שדה ארוך', 'גיחה', 'מסע', 'מש"צים', 'הכנה לסוכות', 'הכנה לחנוכה', 'הכנה לפסח', 'הכנה לקיץ', 'אחר'];
 if (typeof window !== 'undefined') window.OVERTIME_REASONS = overtimeReasonsList;
 
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 let currentTeacher = null;
 let currentActiveReport = null;
 let autoSaveInterval = null;
@@ -109,7 +118,20 @@ function initMonthSelector() {
 }
 
 function loadTeacherDashboardData() {
+  if (currentTeacher && currentTeacher.id && typeof API !== 'undefined' && API.getUserById) {
+    const fresh = API.getUserById(currentTeacher.id);
+    if (fresh) currentTeacher = { ...currentTeacher, ...fresh };
+  }
   const reports = API.getReports({ teacherId: currentTeacher.id });
+  if (typeof API !== 'undefined' && typeof API.applyTeacherScheduleToReport === 'function') {
+    reports.forEach(r => {
+      if (r && (r.status === 'draft' || r.status === 'returned')) {
+        if (API.applyTeacherScheduleToReport(r, currentTeacher)) {
+          API.saveReportLocally(r);
+        }
+      }
+    });
+  }
   renderHistoryTable(reports);
   renderActiveMonthStatus(reports);
   renderFeedbackBanner(reports);
@@ -117,7 +139,10 @@ function loadTeacherDashboardData() {
 }
 
 function renderActiveMonthStatus(reports) {
-  const currentMonthReport = reports.find(r => Number(r.year) === selectedYear && Number(r.month) === selectedMonth);
+  const monthMatches = reports.filter(r => Number(r.year) === selectedYear && Number(r.month) === selectedMonth);
+  const currentMonthReport = (typeof API !== 'undefined' && typeof API.pickPrimaryMonthlyReport === 'function')
+    ? API.pickPrimaryMonthlyReport(monthMatches)
+    : monthMatches[0];
   const pillContainer = document.getElementById('current-month-status-pill');
   const btnOpen = document.getElementById('btn-open-report-form');
 
@@ -205,13 +230,15 @@ function renderFeedbackBanner(reports) {
   }
 
   if (returnedReport) {
+    const isFromSupervisor = typeof API !== 'undefined' && typeof API.isReturnedBySupervisor === 'function' && API.isReturnedBySupervisor(returnedReport);
     const remark = returnedReport.supervisorRemarks || returnedReport.principalRemarks || 'נא לבדוק את פירוט השעות ולתקן בהתאם.';
     feedbackContainer.innerHTML += `
       <div class="banner-alert banner-danger animate-fade-in">
         <div class="banner-alert-icon">⚠️</div>
         <div class="banner-alert-content">
-          <div class="banner-alert-title">דוח חודש ${returnedReport.month}/${returnedReport.year} הוחזר לתיקונך:</div>
+          <div class="banner-alert-title">דוח חודש ${returnedReport.month}/${returnedReport.year} הוחזר לתיקונך${isFromSupervisor ? ' ע"י המנחה' : ''}:</div>
           <div><strong>הערות הבודק:</strong> "${remark}"</div>
+          ${isFromSupervisor ? '<div style="margin-top:4px; font-size:0.875rem;">לאחר התיקון וההגשה, הדוח יעבור ישירות לאישור המנחה (ללא צורך באישור מנהל/ת מחדש).</div>' : ''}
           <button class="btn btn-danger btn-sm mt-1" onclick="openReportModal(${returnedReport.year}, ${returnedReport.month})">
             פתח דוח לתיקון מיידי ↩️
           </button>
@@ -270,9 +297,9 @@ function renderHistoryTable(reports) {
 
     let remarksCell = '<span class="text-muted">—</span>';
     if (r.supervisorRemarks) {
-      remarksCell = `<span class="badge badge-warning" title="${r.supervisorRemarks}">הערת מנחה</span>`;
+      remarksCell = `<span class="badge badge-warning" title="${escapeHtml(r.supervisorRemarks)}">הערת מנחה</span>`;
     } else if (r.principalRemarks) {
-      remarksCell = `<span class="badge badge-warning" title="${r.principalRemarks}">הערת מנהל/ת</span>`;
+      remarksCell = `<span class="badge badge-warning" title="${escapeHtml(r.principalRemarks)}">הערת מנהל/ת</span>`;
     }
 
     const isSupervisorApproved = API.isReportSupervisorApproved(r);
@@ -410,11 +437,29 @@ function openReportModal(year, month) {
   selectedYear = year;
   selectedMonth = month;
 
-  const existingReport = API.getReports({ teacherId: currentTeacher.id, year, month })[0];
+  if (currentTeacher && currentTeacher.id && typeof API !== 'undefined' && API.getUserById) {
+    const freshTeacher = API.getUserById(currentTeacher.id);
+    if (freshTeacher) {
+      currentTeacher = { ...currentTeacher, ...freshTeacher };
+    }
+  }
+
+  const matchingReports = API.getReports({ teacherId: currentTeacher.id, year, month });
+  const existingReport = (typeof API.pickPrimaryMonthlyReport === 'function')
+    ? API.pickPrimaryMonthlyReport(matchingReports)
+    : matchingReports[0];
 
   if (existingReport) {
     currentActiveReport = JSON.parse(JSON.stringify(existingReport));
     currentActiveReport.attachments = Array.isArray(currentActiveReport.attachments) ? currentActiveReport.attachments : [];
+    if (
+      (currentActiveReport.status === 'draft' || currentActiveReport.status === 'returned') &&
+      typeof API.applyTeacherScheduleToReport === 'function'
+    ) {
+      if (API.applyTeacherScheduleToReport(currentActiveReport, currentTeacher)) {
+        API.saveReport(currentActiveReport);
+      }
+    }
   } else {
     // Generate new draft
     const generatedDays = generateSampleDaysData(
@@ -472,6 +517,8 @@ function openReportModal(year, month) {
 
   const eligibility = checkReportSubmissionEligibility(year, month);
 
+  const isDirectToSupervisor = typeof API !== 'undefined' && typeof API.isReturnedBySupervisor === 'function' && API.isReturnedBySupervisor(currentActiveReport);
+
   if (isReadOnly) {
     btnSaveDraft.style.display = 'none';
     btnSubmit.style.display = 'none';
@@ -479,12 +526,19 @@ function openReportModal(year, month) {
   } else {
     btnSaveDraft.style.display = 'inline-flex';
     btnSubmit.style.display = 'inline-flex';
+    btnSubmit.innerHTML = isDirectToSupervisor
+      ? '<span>🚀 הגשת דוח מתוקן לאישור מנחה</span>'
+      : '<span>🚀 הגשת דוח לאישור מנהל/ת</span>';
 
     if (submissionNoteEl) {
       if (!eligibility.allowed) {
         submissionNoteEl.style.display = 'block';
         submissionNoteEl.innerHTML = `ℹ️ <strong>שימו לב:</strong> ${eligibility.reason}`;
         btnSubmit.title = eligibility.reason;
+      } else if (isDirectToSupervisor) {
+        submissionNoteEl.style.display = 'block';
+        submissionNoteEl.innerHTML = 'ℹ️ <strong>שימו לב:</strong> דוח זה הוחזר לתיקון מהמנחה – לאחר ההגשה הדוח יעבור ישירות לאישור המנחה ולא יידרש אישור מנהל/ת מחדש.';
+        btnSubmit.removeAttribute('title');
       } else {
         submissionNoteEl.style.display = 'none';
         btnSubmit.removeAttribute('title');
@@ -562,13 +616,20 @@ function extractDayOvertimeFields(day) {
   let hours1 = 0;
   let hours2 = 0;
 
-  if (day.overtimeHours1 !== undefined && day.overtimeHours1 !== null && day.overtimeHours1 !== '') {
+  const isSupOtEdited = day.supervisorEditedOvertime !== undefined
+    ? Boolean(day.supervisorEditedOvertime)
+    : (Boolean(day.supervisorEdited) && !day.supervisorEditedDescription);
+
+  if (isSupOtEdited && day.overtimeHours !== undefined && day.overtimeHours !== null && day.overtimeHours !== '') {
+    hours1 = Math.round(Number(day.overtimeHours) || 0);
+    hours2 = 0;
+  } else if (day.overtimeHours1 !== undefined && day.overtimeHours1 !== null && day.overtimeHours1 !== '') {
     hours1 = Math.round(Number(day.overtimeHours1) || 0);
   } else if (day.overtimeHours !== undefined && day.overtimeHours !== null && day.overtimeHours !== '') {
     hours1 = Math.round(Number(day.overtimeHours) || 0);
   }
 
-  if (hasTwoReasons && day.overtimeHours2 !== undefined && day.overtimeHours2 !== null && day.overtimeHours2 !== '') {
+  if (!isSupOtEdited && hasTwoReasons && day.overtimeHours2 !== undefined && day.overtimeHours2 !== null && day.overtimeHours2 !== '') {
     hours2 = Math.round(Number(day.overtimeHours2) || 0);
   }
 
@@ -730,7 +791,7 @@ function renderReportGrid(report, isReadOnly) {
 
     let dayTags = '';
     if (isHoliday) {
-      dayTags += `<span class="holiday-tag" title="${holidayName}">🌿 ${holidayName || 'חג/חופשה'}</span>`;
+      dayTags += `<span class="holiday-tag" title="${escapeHtml(holidayName || '')}">🌿 ${escapeHtml(holidayName || 'חג/חופשה')}</span>`;
     }
     if (day.isFieldDay) {
       dayTags += `<span class="field-day-tag">🌾 יום שדה</span>`;
@@ -783,7 +844,7 @@ function renderReportGrid(report, isReadOnly) {
           ${isReadOnly ? 'disabled' : ''}
         >
           <option value="">-- בחר סיבה --</option>
-          ${absenceReasonsList.map(r => `<option value="${r}" ${day.absenceReason === r ? 'selected' : ''}>${r}</option>`).join('')}
+          ${absenceReasonsList.map(r => `<option value="${escapeHtml(r)}" ${day.absenceReason === r ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('')}
         </select>
       </td>
       <td>
@@ -798,7 +859,7 @@ function renderReportGrid(report, isReadOnly) {
               data-day-idx="${idx}" 
               value="${otFields.hours1 > 0 ? otFields.hours1 : ''}" 
               placeholder="${otFields.hasTwoReasons ? 'שעות (1)' : '0'}" 
-              title="${otFields.hasTwoReasons ? `שעות נוספות עבור: ${otFields.reason1}` : 'שעות נוספות'}"
+              title="${escapeHtml(otFields.hasTwoReasons ? `שעות נוספות עבור: ${otFields.reason1}` : 'שעות נוספות')}"
               ${isReadOnly ? 'disabled' : ''}
             >
           </div>
@@ -812,7 +873,7 @@ function renderReportGrid(report, isReadOnly) {
               data-day-idx="${idx}" 
               value="${otFields.hours2 > 0 ? otFields.hours2 : ''}" 
               placeholder="שעות (2)" 
-              title="${otFields.hasTwoReasons ? `שעות נוספות עבור: ${otFields.reason2}` : 'שעות נוספות (סיבה 2)'}"
+              title="${escapeHtml(otFields.hasTwoReasons ? `שעות נוספות עבור: ${otFields.reason2}` : 'שעות נוספות (סיבה 2)')}"
               ${isReadOnly ? 'disabled' : ''}
             >
           </div>
@@ -827,7 +888,7 @@ function renderReportGrid(report, isReadOnly) {
               ${isReadOnly ? 'disabled' : ''}
           >
             <option value="">-- בחר סיבה --</option>
-            ${overtimeReasonsList.map(r => `<option value="${r}" ${otFields.reason1 === r ? 'selected' : ''}>${r}</option>`).join('')}
+            ${overtimeReasonsList.map(r => `<option value="${escapeHtml(r)}" ${otFields.reason1 === r ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('')}
           </select>
           ${!isReadOnly ? `
             <button type="button" class="btn-add-second-reason" data-day-idx="${idx}" style="display:${showSecondReasonSelect ? 'none' : 'inline-flex'}; align-items:center; justify-content:center; gap:2px; font-size:0.7rem; color:var(--primary); background:transparent; border:1px dashed var(--outline); border-radius:4px; padding:1px 4px; cursor:pointer;" title="בחירת סיבה שנייה לשעות נוספות (עד 2 סיבות)">
@@ -841,7 +902,7 @@ function renderReportGrid(report, isReadOnly) {
                 ${isReadOnly ? 'disabled' : ''}
             >
               <option value="">-- סיבה שנייה (אופציונלי) --</option>
-              ${overtimeReasonsList.map(r => `<option value="${r}" ${otFields.reason2 === r ? 'selected' : ''}>${r}</option>`).join('')}
+              ${overtimeReasonsList.map(r => `<option value="${escapeHtml(r)}" ${otFields.reason2 === r ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('')}
             </select>
           </div>
         </div>
@@ -851,7 +912,7 @@ function renderReportGrid(report, isReadOnly) {
           type="text" 
           class="cell-input input-grade-class" 
           data-day-idx="${idx}"
-          value="${day.gradeClass || ''}" 
+          value="${escapeHtml(day.gradeClass || '')}" 
           placeholder="לדוגמה: י'2"
           ${isReadOnly ? 'disabled' : ''}
         >
@@ -861,7 +922,7 @@ function renderReportGrid(report, isReadOnly) {
           type="text" 
           class="cell-input input-description" 
           data-day-idx="${idx}"
-          value="${day.description || ''}" 
+          value="${escapeHtml(day.description || '')}" 
           placeholder="פירוט הפעילות..."
           ${isReadOnly ? 'disabled' : ''}
         >
@@ -1111,8 +1172,48 @@ function removeAttachment(index) {
   }
 }
 
+function closeTeacherReportModal() {
+  clearInterval(autoSaveInterval);
+  autoSaveInterval = null;
+  if (typeof closeModal === 'function') {
+    closeModal('monthly-report-modal');
+  }
+}
+if (typeof window !== 'undefined') {
+  window.closeTeacherReportModal = closeTeacherReportModal;
+}
+
 function saveCurrentReportDraft(showFeedback = true) {
   if (!currentActiveReport) return;
+
+  // If this is a background auto-save tick and the report modal is no longer open, stop the timer
+  if (!showFeedback && typeof document !== 'undefined') {
+    const modalEl = document.getElementById('monthly-report-modal');
+    const isModalOpen = modalEl && (modalEl.classList.contains('show') || modalEl.style.display === 'flex');
+    if (!isModalOpen) {
+      clearInterval(autoSaveInterval);
+      autoSaveInterval = null;
+      return;
+    }
+  }
+
+  // Never allow draft saving / auto-save to overwrite a report that was already submitted or approved
+  const editableStatuses = ['draft', 'returned'];
+  const currentStatus = String(currentActiveReport.status || 'draft').toLowerCase();
+  const latestStored = currentActiveReport.id && typeof API !== 'undefined' && typeof API.getReportById === 'function'
+    ? API.getReportById(currentActiveReport.id)
+    : null;
+  const storedStatus = latestStored ? String(latestStored.status || '').toLowerCase() : '';
+
+  if (!editableStatuses.includes(currentStatus) || (storedStatus && !editableStatuses.includes(storedStatus))) {
+    clearInterval(autoSaveInterval);
+    autoSaveInterval = null;
+    if (showFeedback) {
+      showToast('הדוח כבר הוגש או אושר ואינו ניתן לשמירה כטיוטה', 'info');
+      loadTeacherDashboardData();
+    }
+    return;
+  }
 
   // Enforce integer whole hours for overtime
   if (currentActiveReport.daysData) {
@@ -1198,13 +1299,17 @@ function submitCurrentReport() {
     }
   }
 
+  const isDirectToSupervisor = typeof API !== 'undefined' && typeof API.isReturnedBySupervisor === 'function' && API.isReturnedBySupervisor(currentActiveReport);
+
   const submitBtn = document.getElementById('btn-submit-report');
   if (submitBtn) {
     submitBtn.disabled = true;
-    submitBtn.innerHTML = '<div class="spinner"></div><span>מגיש דוח ומפיק קישור לאישור מנהל/ת...</span>';
+    submitBtn.innerHTML = isDirectToSupervisor
+      ? '<div class="spinner"></div><span>מגיש דוח מתוקן ישירות לאישור המנחה...</span>'
+      : '<div class="spinner"></div><span>מגיש דוח ומפיק קישור לאישור מנהל/ת...</span>';
   }
 
-  // Save report locally first (skipRemote: true to avoid concurrent PUT race), then submit to principal
+  // Save report locally first (skipRemote: true to avoid concurrent PUT race), then submit
   setTimeout(async () => {
     try {
       const freshTeacher = (currentTeacher && currentTeacher.id && API.getUserById(currentTeacher.id)) || currentTeacher;
@@ -1214,21 +1319,28 @@ function submitCurrentReport() {
 
       const saved = API.saveReport(currentActiveReport, { skipRemote: true });
       const submittedReport = API.submitReportToPrincipal(saved.id, currentTeacher) || saved;
+      const wentDirectlyToSupervisor = isDirectToSupervisor || submittedReport.status === 'pending_supervisor';
 
       clearInterval(autoSaveInterval);
       closeModal('monthly-report-modal');
       loadTeacherDashboardData();
 
-      showToast('הדוח ננעל והוגש בהצלחה! הופק קישור לשליחה למנהל/ת לצורך אישור הדוח', 'success');
+      if (wentDirectlyToSupervisor) {
+        showToast('הדוח המתוקן הוגש בהצלחה והועבר ישירות לאישור המנחה (ללא צורך באישור מנהל/ת מחדש)', 'success');
+      } else {
+        showToast('הדוח ננעל והוגש בהצלחה! הופק קישור לשליחה למנהל/ת לצורך אישור הדוח', 'success');
 
-      // Open principal review link modal so the teacher can copy/send the link to the principal
-      openPrincipalEmailDispatchModal(API.getReportById(submittedReport.id) || submittedReport);
+        // Open principal review link modal so the teacher can copy/send the link to the principal
+        openPrincipalEmailDispatchModal(API.getReportById(submittedReport.id) || submittedReport);
+      }
     } catch (err) {
       showToast(err.message || 'שגיאה בעת הגשת הדוח', 'error');
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
-        submitBtn.innerHTML = '<span>🚀 הגשת דוח לאישור מנהל/ת</span>';
+        submitBtn.innerHTML = isDirectToSupervisor
+          ? '<span>🚀 הגשת דוח מתוקן לאישור מנחה</span>'
+          : '<span>🚀 הגשת דוח לאישור מנהל/ת</span>';
       }
     }
   }, 600);
@@ -1516,6 +1628,21 @@ window.addEventListener('shalah:users-synced', () => {
     if (synced) {
       currentTeacher = { ...currentTeacher, ...synced };
       if (typeof populateTeacherHeader === 'function') populateTeacherHeader(currentTeacher);
+      if (typeof loadTeacherDashboardData === 'function') loadTeacherDashboardData();
+      if (
+        currentActiveReport &&
+        (currentActiveReport.status === 'draft' || currentActiveReport.status === 'returned') &&
+        typeof API.applyTeacherScheduleToReport === 'function'
+      ) {
+        if (API.applyTeacherScheduleToReport(currentActiveReport, currentTeacher)) {
+          API.saveReport(currentActiveReport);
+          const modalEl = document.getElementById('monthly-report-modal');
+          if (modalEl && (modalEl.classList.contains('show') || modalEl.style.display === 'flex')) {
+            renderReportGrid(currentActiveReport.daysData, false);
+            calculateGridTotals();
+          }
+        }
+      }
     }
   }
 });

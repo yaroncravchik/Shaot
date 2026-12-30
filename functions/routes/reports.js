@@ -7,6 +7,15 @@ const { db } = require('../db/database');
 const { getAvailableMonths, isMonthOpenForReporting, generateMonthDays, HEBREW_DAY_NAMES, HEBREW_MONTH_NAMES } = require('../services/calendarService');
 const { generateSingleReportExcel } = require('../services/excelService');
 const { generatePrincipalEmailHtml, generatePrincipalEmailPlainText } = require('../services/emailTemplate');
+const { verifyFirebaseToken } = require('../middleware/authMiddleware');
+
+// Require Firebase Auth on all report routes except public /available-months
+router.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/available-months') {
+    return next();
+  }
+  return verifyFirebaseToken(req, res, next);
+});
 
 /**
  * GET /api/reports
@@ -22,10 +31,17 @@ router.get('/', async (req, res) => {
       month: req.query.month
     };
     const reports = await FirestoreDB.getReports(filter);
+    let deletedReportIds = [];
+    try {
+      deletedReportIds = await FirestoreDB.getDeletedReportIds();
+    } catch (e) {
+      console.warn('Could not load deletedReportIds:', e.message);
+    }
     return res.json({
       success: true,
       count: reports.length,
-      reports: reports || []
+      reports: reports || [],
+      deletedReportIds
     });
   } catch (err) {
     console.error('Error fetching reports from Firestore:', err);
@@ -120,6 +136,13 @@ router.post('/', async (req, res) => {
 
     const reportId = reportData.id || `REP-${reportData.year || new Date().getFullYear()}-${String(reportData.month || 1).padStart(2, '0')}-${Date.now().toString().slice(-4)}`;
     const saved = await FirestoreDB.saveReport({ ...reportData, id: reportId });
+    if (!saved) {
+      return res.status(410).json({
+        success: false,
+        deleted: true,
+        error: 'הדוח נמחק מהמערכת ואינו ניתן לשמירה מחדש.'
+      });
+    }
     return res.json({
       success: true,
       report: saved,
@@ -173,6 +196,13 @@ router.put('/:id', async (req, res) => {
     const { id } = req.params;
     const reportData = { ...req.body, id };
     const saved = await FirestoreDB.saveReport(reportData);
+    if (!saved) {
+      return res.status(410).json({
+        success: false,
+        deleted: true,
+        error: 'הדוח נמחק מהמערכת ואינו ניתן לעדכון.'
+      });
+    }
     return res.json({
       success: true,
       report: saved,

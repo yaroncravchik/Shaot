@@ -1,12 +1,13 @@
 const express = require('express');
 const router = express.Router();
 const { FirestoreDB } = require('../db/firestore-db');
+const { verifyFirebaseToken, requireRole, requireSelfOrRole } = require('../middleware/authMiddleware');
 
 /**
  * GET /api/users
  * Returns all registered users from Cloud Firestore
  */
-router.get('/', async (req, res) => {
+router.get('/', verifyFirebaseToken, async (req, res) => {
   try {
     const users = await FirestoreDB.getAllUsers();
     return res.json({
@@ -26,7 +27,7 @@ router.get('/', async (req, res) => {
  * POST /api/users
  * Save / create a single user directly in Cloud Firestore
  */
-router.post('/', async (req, res) => {
+router.post('/', verifyFirebaseToken, requireRole('supervisor', 'admin', 'site_admin', 'superadmin'), async (req, res) => {
   try {
     const userData = req.body;
     if (!userData || (!userData.id && !userData.id_number && !userData.username)) {
@@ -62,7 +63,7 @@ router.post('/', async (req, res) => {
  * POST /api/users/batch
  * Batch import / save multiple users into Cloud Firestore
  */
-router.post('/batch', async (req, res) => {
+router.post('/batch', verifyFirebaseToken, requireRole('supervisor', 'admin', 'site_admin', 'superadmin'), async (req, res) => {
   try {
     const usersList = req.body.users || req.body;
     if (!Array.isArray(usersList) || usersList.length === 0) {
@@ -92,7 +93,7 @@ router.post('/batch', async (req, res) => {
  * PUT /api/users/:id
  * Update user details in Cloud Firestore
  */
-router.put('/:id', async (req, res) => {
+router.put('/:id', verifyFirebaseToken, requireSelfOrRole('id', 'supervisor', 'admin', 'site_admin', 'superadmin'), async (req, res) => {
   try {
     const { id } = req.params;
     const body = req.body || {};
@@ -136,7 +137,7 @@ router.put('/:id', async (req, res) => {
  * DELETE /api/users/:id
  * Delete user from Cloud Firestore
  */
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', verifyFirebaseToken, requireRole('supervisor', 'admin', 'site_admin', 'superadmin'), async (req, res) => {
   try {
     const { id } = req.params;
     await FirestoreDB.deleteUser(id);

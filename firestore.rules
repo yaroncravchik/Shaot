@@ -1,43 +1,73 @@
 rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model & Architecture
+// ===============================================================
+//
+// All client-side data access in the Shalah Hours Reporting System
+// routes exclusively through authenticated Firebase Cloud Functions
+// (/api/**), which verify Firebase Auth ID tokens and enforce
+// role-based authorization before reading/writing via the Admin SDK.
+//
+// Collections (managed server-side via Admin SDK):
+// - users/{userId}: PII (full_name, id_number, phone, email, role, district, schoolCode, password)
+// - reports/{reportId}: Monthly teacher hour reports, workflow status, digital signatures
+//   - days/{dayId}: Daily hour entries
+//   - attachments/{attachmentId}: Attachment metadata
+//   - audit_logs/{logId}: Immutable workflow audit trail
+// - report_attachments/{attachmentId}: Binary/base64 attachment records
+// - deleted_reports/{reportId}: Tombstone records for deleted reports
+// - mail/{mailId}: Trigger Email extension outbound queue
+//
+// Security Posture:
+// Direct client SDK access to Cloud Firestore is COMPLETELY DENIED
+// (default-deny) to prevent PII leaks, privilege escalation, schema
+// pollution, and workflow bypasses.
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // Helper functions
-    function isAuthenticated() {
-      return request.auth != null;
-    }
-    
-    // Users collection: readable by authenticated users or backend functions
+
+    // Users collection contains PII and credentials — never directly readable/writable from clients
     match /users/{userId} {
-      allow read: if true;
-      allow write: if isAuthenticated() || request.auth.token.role == 'admin';
+      allow read, write: if false;
     }
-    
-    // Reports collection: read/write based on role and status
+
+    // Reports and subcollections — all workflow transitions enforced server-side via Admin SDK
     match /reports/{reportId} {
-      allow read: if true;
-      allow write: if true;
-      
-      // Subcollections for daily records and audit logs
+      allow read, write: if false;
+
       match /days/{dayId} {
-        allow read, write: if true;
+        allow read, write: if false;
       }
-      
+
       match /attachments/{attachmentId} {
-        allow read, write: if true;
+        allow read, write: if false;
       }
-      
+
       match /audit_logs/{logId} {
-        allow read: if true;
-        allow create: if true;
-        allow update, delete: if false; // Audit logs are immutable
+        allow read, write: if false;
       }
     }
 
-    // Firebase Trigger Email Extension collection (firestore-send-email)
+    // Attachment binary storage collection
+    match /report_attachments/{attachmentId} {
+      allow read, write: if false;
+    }
+
+    // Deleted reports tombstones
+    match /deleted_reports/{reportId} {
+      allow read, write: if false;
+    }
+
+    // Trigger Email queue — must only be written by backend Cloud Functions (prevents spam abuse)
     match /mail/{mailId} {
-      allow create: if true;
-      allow read, update, delete: if false;
+      allow read, write: if false;
+    }
+
+    // Default deny for any other path
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

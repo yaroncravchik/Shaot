@@ -6,7 +6,59 @@
 let currentSupervisor = null;
 let activeReviewReport = null;
 let districtReports = [];
+let supFilteredReportsCache = [];
 let assignedTeachers = [];
+const SUP_REPORTS_PAGE_SIZE = 30;
+let supReportsCurrentPage = 1;
+
+function escapeSupHtml(str) {
+  if (str === undefined || str === null) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isDayOvertimeEdited(day) {
+  if (!day) return false;
+  if (day.supervisorEditedOvertime !== undefined) {
+    return Boolean(day.supervisorEditedOvertime);
+  }
+  return Boolean(day.supervisorEdited) && !day.supervisorEditedDescription;
+}
+
+function isDayDescriptionEdited(day) {
+  if (!day) return false;
+  return Boolean(day.supervisorEditedDescription);
+}
+
+function isSupervisorReportLockedByAdmin(report) {
+  if (!report) return false;
+  if (typeof API !== 'undefined' && typeof API.isReportAdminApproved === 'function') {
+    return API.isReportAdminApproved(report);
+  }
+  const st = String(report.status || '').toLowerCase();
+  return st === 'approved_paid' || st === 'approved_for_payment';
+}
+
+function buildSupervisorDayEditNote(day, supervisorName) {
+  const supLabel = supervisorName || 'המנחה';
+  const otEdited = isDayOvertimeEdited(day);
+  const descEdited = isDayDescriptionEdited(day);
+  const parts = [];
+  if (otEdited) {
+    const origOt = day.originalOvertime !== undefined ? day.originalOvertime : 0;
+    const newOt = Math.round(parseFloat(day.overtimeHours || 0));
+    parts.push(`שעות נוספות תוקנו מ-${origOt} ל-${newOt}`);
+  }
+  if (descEdited) {
+    parts.push('תיאור הפעילות עודכן');
+  }
+  if (parts.length === 0) return '';
+  return `${parts.join(' ו-')} ע"י המנחה ${supLabel}`;
+}
 
 function initSupervisorPage() {
   currentSupervisor = Auth.requireAuth(['supervisor']);
@@ -56,8 +108,32 @@ function loadSupervisorData() {
            (supName && rSupName && (rSupName.includes(supName) || supName.includes(rSupName)));
   });
 
-  renderReportsList(districtReports);
+  renderReportsList(getFilteredSupervisorReports());
   updateSupervisorStats(districtReports, assignedTeachers);
+}
+
+function getFilteredSupervisorReports() {
+  const searchInput = document.getElementById('sup-search');
+  const statusFilter = document.getElementById('sup-status-filter');
+  const q = searchInput ? searchInput.value.trim().toLowerCase() : '';
+  const st = statusFilter ? statusFilter.value : 'all';
+
+  let filtered = districtReports;
+
+  if (st !== 'all') {
+    filtered = filtered.filter(r => r.status === st);
+  }
+
+  if (q) {
+    filtered = filtered.filter(r =>
+      (r.teacherName && r.teacherName.toLowerCase().includes(q)) ||
+      (r.teacherId && r.teacherId.includes(q)) ||
+      (r.schoolName && r.schoolName.toLowerCase().includes(q)) ||
+      (r.municipality && r.municipality.toLowerCase().includes(q))
+    );
+  }
+
+  return filtered;
 }
 
 function updateSupervisorStats(reports, teachers = []) {
@@ -92,25 +168,8 @@ function setupFilterListeners() {
   const statusFilter = document.getElementById('sup-status-filter');
 
   function applyReportsFilters() {
-    const q = searchInput ? searchInput.value.trim().toLowerCase() : '';
-    const st = statusFilter ? statusFilter.value : 'all';
-
-    let filtered = districtReports;
-
-    if (st !== 'all') {
-      filtered = filtered.filter(r => r.status === st);
-    }
-
-    if (q) {
-      filtered = filtered.filter(r => 
-        (r.teacherName && r.teacherName.toLowerCase().includes(q)) ||
-        (r.teacherId && r.teacherId.includes(q)) ||
-        (r.schoolName && r.schoolName.toLowerCase().includes(q)) ||
-        (r.municipality && r.municipality.toLowerCase().includes(q))
-      );
-    }
-
-    renderReportsList(filtered);
+    supReportsCurrentPage = 1;
+    renderReportsList(getFilteredSupervisorReports());
   }
 
   if (searchInput) searchInput.addEventListener('input', applyReportsFilters);
@@ -208,17 +267,79 @@ function renderTeachersList(teachers) {
   });
 }
 
-function renderReportsList(reports) {
-  const tbody = document.getElementById('sup-reports-tbody');
-  if (!tbody) return;
-  tbody.innerHTML = '';
+function buildSupervisorPaginationPageNumbers(currentPage, totalPages) {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, i) => i + 1);
+  }
+  const pages = [1];
+  const start = Math.max(2, currentPage - 1);
+  const end = Math.min(totalPages - 1, currentPage + 1);
+  if (start > 2) pages.push('...');
+  for (let p = start; p <= end; p++) pages.push(p);
+  if (end < totalPages - 1) pages.push('...');
+  pages.push(totalPages);
+  return pages;
+}
 
-  if (reports.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="11" class="text-center text-muted p-3">לא נמצאו דוחות התואמים את הסינון</td></tr>`;
+function renderSupervisorReportsPagination(totalItems, totalPages, currentPage) {
+  const container = document.getElementById('sup-reports-pagination');
+  if (!container) return;
+
+  if (totalItems <= SUP_REPORTS_PAGE_SIZE || totalPages <= 1) {
+    container.style.display = 'none';
+    container.innerHTML = '';
     return;
   }
 
-  reports.forEach(r => {
+  const startNum = (currentPage - 1) * SUP_REPORTS_PAGE_SIZE + 1;
+  const endNum = Math.min(currentPage * SUP_REPORTS_PAGE_SIZE, totalItems);
+  const pageNumbers = buildSupervisorPaginationPageNumbers(currentPage, totalPages);
+
+  const buttonsHtml = pageNumbers.map(p => {
+    if (p === '...') {
+      return '<span class="pagination-ellipsis">...</span>';
+    }
+    const isActive = p === currentPage;
+    return `<button type="button" class="pagination-btn${isActive ? ' active' : ''}" ${isActive ? 'disabled aria-current="page"' : `onclick="goToSupervisorReportsPage(${p})"`}>${p}</button>`;
+  }).join('');
+
+  container.style.display = 'flex';
+  container.innerHTML = `
+    <div class="pagination-info">
+      מציג <strong>${startNum}–${endNum}</strong> מתוך <strong>${totalItems}</strong> דוחות (עמוד ${currentPage} מתוך ${totalPages})
+    </div>
+    <div class="pagination-controls">
+      <button type="button" class="pagination-btn" ${currentPage <= 1 ? 'disabled' : `onclick="goToSupervisorReportsPage(${currentPage - 1})"`}>הקודם</button>
+      ${buttonsHtml}
+      <button type="button" class="pagination-btn" ${currentPage >= totalPages ? 'disabled' : `onclick="goToSupervisorReportsPage(${currentPage + 1})"`}>הבא</button>
+    </div>
+  `;
+}
+
+function goToSupervisorReportsPage(page) {
+  const totalPages = Math.max(1, Math.ceil(supFilteredReportsCache.length / SUP_REPORTS_PAGE_SIZE));
+  supReportsCurrentPage = Math.min(Math.max(1, parseInt(page, 10) || 1), totalPages);
+  renderReportsList(supFilteredReportsCache);
+}
+
+function renderReportsList(reports) {
+  const tbody = document.getElementById('sup-reports-tbody');
+  if (!tbody) return;
+  supFilteredReportsCache = Array.isArray(reports) ? reports : [];
+  const totalItems = supFilteredReportsCache.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / SUP_REPORTS_PAGE_SIZE));
+  supReportsCurrentPage = Math.min(Math.max(1, supReportsCurrentPage), totalPages);
+  const startIdx = (supReportsCurrentPage - 1) * SUP_REPORTS_PAGE_SIZE;
+  const pageReports = supFilteredReportsCache.slice(startIdx, startIdx + SUP_REPORTS_PAGE_SIZE);
+  tbody.innerHTML = '';
+
+  if (pageReports.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted p-3">לא נמצאו דוחות התואמים את הסינון</td></tr>`;
+    renderSupervisorReportsPagination(0, 1, 1);
+    return;
+  }
+
+  pageReports.forEach(r => {
     const st = (typeof API !== 'undefined' && typeof API.getReportStatusInfo === 'function')
       ? API.getReportStatusInfo(r)
       : (REPORT_STATUSES[r.status] || { label: r.status, badgeClass: 'badge-draft' });
@@ -226,22 +347,41 @@ function renderReportsList(reports) {
 
     let editsSummary = '<span class="text-muted">-</span>';
     if (r.status === 'supervisor_edited') {
-      editsSummary = `<span style="color:#721c24; font-weight:700;">✏️ שעות עודכנו ע"י מנחה</span>`;
+      const rDays = Array.isArray(r.daysData) ? r.daysData : [];
+      const hasOtEdit = rDays.some(d => isDayOvertimeEdited(d));
+      const hasDescEdit = rDays.some(d => isDayDescriptionEdited(d));
+      let editLabel = '✏️ שעות עודכנו ע"י מנחה';
+      if (hasOtEdit && hasDescEdit) {
+        editLabel = '✏️ שעות ותיאור עודכנו ע"י מנחה';
+      } else if (hasDescEdit && !hasOtEdit) {
+        editLabel = '✏️ תיאור פעילות עודכן ע"י מנחה';
+      }
+      editsSummary = `<span style="color:#721c24; font-weight:700;">${editLabel}</span>`;
     } else if (r.supervisorRemarks) {
-      editsSummary = `<span title="${r.supervisorRemarks}">${r.supervisorRemarks.slice(0, 25)}...</span>`;
+      editsSummary = `<span title="${escapeSupHtml(r.supervisorRemarks)}">${escapeSupHtml(r.supervisorRemarks.slice(0, 25))}...</span>`;
     }
 
-    const isPendingAction = (r.status === 'pending_supervisor' || r.status === 'pending_principal' || r.status === 'draft' || r.status === 'returned');
-    const isAlreadySupervisorApproved = (r.status === 'pending_admin' || r.status === 'supervisor_edited' || r.status === 'approved_paid');
+    const isDraft = String(r.status || '').toLowerCase() === 'draft';
+    const isLockedByAdmin = isSupervisorReportLockedByAdmin(r);
+    const isPendingAction = !isLockedByAdmin && (r.status === 'pending_supervisor' || r.status === 'pending_principal' || r.status === 'returned');
+    const isAlreadySupervisorApproved = (r.status === 'pending_admin' || r.status === 'supervisor_edited' || isLockedByAdmin);
     const safeReportId = String(r.id || '').replace(/'/g, "\\'");
 
-    const quickApproveBtnHtml = isAlreadySupervisorApproved
-      ? `<button type="button" class="btn btn-sm btn-approved" disabled title="הדוח כבר אושר ע&quot;י מנחה" style="padding:4px 8px; font-size:0.75rem;">
-          <span>✓ אושר</span>
+    const quickApproveBtnHtml = isLockedByAdmin
+      ? `<button type="button" class="btn btn-sm btn-approved" disabled title="הדוח אושר ע&quot;י הממונה ונעול לשינויים – לצפייה בלבד" style="padding:4px 8px; font-size:0.75rem; cursor:not-allowed;">
+          <span>🔒 אושר ע"י ממונה</span>
         </button>`
-      : `<button type="button" class="btn btn-sm btn-success" onclick="quickSupervisorApproveReport('${safeReportId}')" title="אישור הדוח והעברה לממונה (גם אם טרם אושר ע&quot;י מנהל/ת)" style="padding:4px 8px; font-size:0.75rem;">
-          <span>✓ אשר דוח</span>
-        </button>`;
+      : isAlreadySupervisorApproved
+        ? `<button type="button" class="btn btn-sm btn-approved" disabled title="הדוח כבר אושר ע&quot;י מנחה" style="padding:4px 8px; font-size:0.75rem;">
+            <span>✓ אושר</span>
+          </button>`
+        : isDraft
+          ? `<button type="button" class="btn btn-sm btn-secondary" disabled title="לא ניתן לאשר דוח שנמצא במצב טיוטה" style="padding:4px 8px; font-size:0.75rem; opacity:0.55; cursor:not-allowed;">
+              <span>✓ אשר דוח</span>
+            </button>`
+          : `<button type="button" class="btn btn-sm btn-success" onclick="quickSupervisorApproveReport('${safeReportId}')" title="אישור הדוח והעברה לממונה (גם אם טרם אושר ע&quot;י מנהל/ת)" style="padding:4px 8px; font-size:0.75rem;">
+              <span>✓ אשר דוח</span>
+            </button>`;
 
     tr.innerHTML = `
       <td>
@@ -261,13 +401,15 @@ function renderReportsList(reports) {
         <div class="flex items-center justify-center gap-xs" style="gap:6px; flex-wrap:nowrap;">
           ${quickApproveBtnHtml}
           <button class="btn btn-primary btn-sm" onclick="openSupervisorReviewModal('${safeReportId}')">
-            ${isPendingAction ? '🔍 בדוק וערוך שעות' : '👁️ צפה בדוח'}
+            ${isPendingAction ? '🔍 בדוק וערוך דוח' : '👁️ צפה בדוח'}
           </button>
         </div>
       </td>
     `;
     tbody.appendChild(tr);
   });
+
+  renderSupervisorReportsPagination(totalItems, totalPages, supReportsCurrentPage);
 }
 
 function openSupervisorReviewModal(reportId) {
@@ -299,21 +441,71 @@ function openSupervisorReviewModal(reportId) {
       : (activeReviewReport.month || '');
     titleEl.innerHTML = `בדיקת דוח שעות – <a href="javascript:void(0)" class="clickable-teacher-name" onclick="openTeacherProfileModal('${activeReviewReport.teacherId || activeReviewReport.teacherName}')" title="לחץ לצפייה בפרופיל המורה ובמערכת השעות" style="color:var(--primary);">${activeReviewReport.teacherName} <span class="teacher-info-icon">👤</span></a> (${monthName} ${activeReviewReport.year})`;
   }
+  const isLockedByAdmin = isSupervisorReportLockedByAdmin(activeReviewReport);
+
+  const lockedBanner = document.getElementById('sup-admin-locked-banner');
+  if (lockedBanner) {
+    lockedBanner.style.display = isLockedByAdmin ? 'flex' : 'none';
+  }
+  const policyBanner = document.getElementById('sup-edit-policy-banner');
+  if (policyBanner) {
+    policyBanner.style.display = isLockedByAdmin ? 'none' : '';
+  }
+
   const remarksEl = document.getElementById('sup-remarks-input');
   if (remarksEl) {
     remarksEl.value = activeReviewReport.supervisorRemarks || '';
+    remarksEl.disabled = isLockedByAdmin;
+    remarksEl.readOnly = isLockedByAdmin;
+  }
+
+  const btnSaveEdits = document.getElementById('sup-btn-save-edits');
+  if (btnSaveEdits) {
+    btnSaveEdits.disabled = isLockedByAdmin;
+    btnSaveEdits.style.display = isLockedByAdmin ? 'none' : '';
+  }
+
+  const btnReturn = document.getElementById('sup-btn-return');
+  if (btnReturn) {
+    btnReturn.disabled = isLockedByAdmin;
+    btnReturn.style.display = isLockedByAdmin ? 'none' : '';
   }
 
   const btnApprove = document.getElementById('sup-btn-approve');
   if (btnApprove) {
-    const targetDist = (typeof API !== 'undefined' && typeof API.getReportDistrict === 'function')
-      ? API.getReportDistrict(activeReviewReport)
-      : ((currentSupervisor && currentSupervisor.district) || 'מרכז');
-    const distAdmin = (typeof API !== 'undefined' && typeof API.getAdminByDistrict === 'function')
-      ? API.getAdminByDistrict(targetDist)
-      : null;
-    const adminShort = distAdmin ? String(distAdmin.name || distAdmin.full_name || '').split(/\s*[-–]\s*/)[0].trim() : '';
-    btnApprove.innerHTML = `<span>✅ אישור והעברה לממונה מחוז ${targetDist}${adminShort ? ' (' + adminShort + ')' : ''}</span>`;
+    const isDraft = String(activeReviewReport.status || '').toLowerCase() === 'draft';
+    if (isLockedByAdmin) {
+      btnApprove.disabled = true;
+      btnApprove.className = 'btn btn-secondary btn-lg';
+      btnApprove.title = 'הדוח אושר ע"י הממונה ונעול לשינויים – לצפייה בלבד';
+      btnApprove.style.opacity = '0.6';
+      btnApprove.style.cursor = 'not-allowed';
+      btnApprove.style.display = 'none';
+      btnApprove.innerHTML = '<span>🔒 אושר ע"י ממונה (צפייה בלבד)</span>';
+    } else if (isDraft) {
+      btnApprove.disabled = true;
+      btnApprove.className = 'btn btn-secondary btn-lg';
+      btnApprove.title = 'לא ניתן לאשר דוח שנמצא במצב טיוטה';
+      btnApprove.style.opacity = '0.6';
+      btnApprove.style.cursor = 'not-allowed';
+      btnApprove.style.display = '';
+      btnApprove.innerHTML = '<span>🚫 לא ניתן לאשר (טיוטה)</span>';
+    } else {
+      const targetDist = (typeof API !== 'undefined' && typeof API.getReportDistrict === 'function')
+        ? API.getReportDistrict(activeReviewReport)
+        : ((currentSupervisor && currentSupervisor.district) || 'מרכז');
+      const distAdmin = (typeof API !== 'undefined' && typeof API.getAdminByDistrict === 'function')
+        ? API.getAdminByDistrict(targetDist)
+        : null;
+      const adminShort = distAdmin ? String(distAdmin.name || distAdmin.full_name || '').split(/\s*[-–]\s*/)[0].trim() : '';
+      btnApprove.disabled = false;
+      btnApprove.className = 'btn btn-success btn-lg';
+      btnApprove.title = '';
+      btnApprove.style.opacity = '';
+      btnApprove.style.cursor = '';
+      btnApprove.style.display = '';
+      btnApprove.innerHTML = `<span>✅ אישור והעברה לממונה מחוז ${targetDist}${adminShort ? ' (' + adminShort + ')' : ''}</span>`;
+    }
   }
 
   renderSupervisorGrid(activeReviewReport);
@@ -333,6 +525,10 @@ function renderSupervisorGrid(report) {
     tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted p-3">לא נמצאו נתוני ימים בדוח זה</td></tr>';
     return;
   }
+
+  const isLockedByAdmin = isSupervisorReportLockedByAdmin(report);
+  const lockedInputAttrs = isLockedByAdmin ? 'disabled readonly' : '';
+  const lockedInputStyle = isLockedByAdmin ? 'background:#f8fafc; cursor:default;' : '';
 
   days.forEach((day, index) => {
     const tr = document.createElement('tr');
@@ -354,7 +550,8 @@ function renderSupervisorGrid(report) {
       dayTags += `<span class="field-day-tag"> יום שדה</span>`;
     }
 
-    const isEdited = day.supervisorEdited;
+    const isOvertimeEdited = isDayOvertimeEdited(day);
+    const isDescEdited = isDayDescriptionEdited(day);
     const fixed = parseFloat(day.fixedHours || 0);
     const overtime = parseFloat(day.overtimeHours || 0);
     const reason = (day.overtimeReason || '').trim();
@@ -367,10 +564,11 @@ function renderSupervisorGrid(report) {
     const isExceeded = isHighThreshold ? (total > 14) : (total > 10);
     const hasTwoOt = Boolean(day.overtimeReason1 && day.overtimeReason2);
 
-    let cellClass = isEdited ? 'cell-input supervisor-edited-cell' : 'cell-input';
+    let cellClass = isOvertimeEdited ? 'cell-input supervisor-edited-cell' : 'cell-input';
     if (isExceeded) {
       cellClass += ' cell-overtime-exceeded';
     }
+    const descCellClass = isDescEdited ? 'cell-input supervisor-edited-cell' : 'cell-input';
 
     tr.innerHTML = `
       <td style="text-align:center; font-weight:700;">${day.dayOfMonth}</td>
@@ -384,7 +582,7 @@ function renderSupervisorGrid(report) {
       <!-- Direct Overtime Editing Cell -->
       <td>
         <div class="supervisor-edited-wrapper">
-          ${isEdited ? `<span class="edit-diff-indicator">תוקן ע"י מנחה</span>` : ''}
+          ${isOvertimeEdited ? `<span class="edit-diff-indicator">תוקן ע"י מנחה</span>` : ''}
           <input 
             type="number" 
             class="${cellClass}" 
@@ -393,9 +591,11 @@ function renderSupervisorGrid(report) {
             step="1" 
             value="${day.overtimeHours !== undefined && day.overtimeHours !== null ? Math.round(day.overtimeHours) : 0}" 
             data-day-idx="${index}"
+            ${lockedInputAttrs}
+            ${lockedInputStyle ? `style="${lockedInputStyle}"` : ''}
           >
-          ${hasTwoOt && !isEdited ? `<span class="text-muted" style="display:block; font-size:0.7rem; margin-top:2px;">(${day.overtimeHours1 || 0} + ${day.overtimeHours2 || 0} ש')</span>` : ''}
-          ${isEdited && day.originalOvertime !== undefined ? `<span class="original-value-hint">מקורי: ${day.originalOvertime} שעות</span>` : ''}
+          ${hasTwoOt && !isOvertimeEdited ? `<span class="text-muted" style="display:block; font-size:0.7rem; margin-top:2px;">(${day.overtimeHours1 || 0} + ${day.overtimeHours2 || 0} ש')</span>` : ''}
+          ${isOvertimeEdited && day.originalOvertime !== undefined ? `<span class="original-value-hint">מקורי: ${day.originalOvertime} שעות</span>` : ''}
           <div class="overtime-threshold-warning" style="display: ${isExceeded ? 'block' : 'none'};">
             ⚠️ סך השעות היומי עובר את הסף המותר
           </div>
@@ -403,13 +603,65 @@ function renderSupervisorGrid(report) {
       </td>
       <td>${day.overtimeReason || '-'}</td>
       <td>${day.gradeClass || '-'}</td>
-      <td>${day.description || '-'}</td>
+      <!-- Direct Activity Description Editing Cell -->
+      <td>
+        <div class="supervisor-edited-wrapper">
+          ${isDescEdited ? `<span class="edit-diff-indicator">תוקן ע"י מנחה</span>` : ''}
+          <input 
+            type="text" 
+            class="${descCellClass}" 
+            value="${escapeSupHtml(day.description || '')}" 
+            placeholder="פירוט הפעילות..." 
+            data-day-idx="${index}" 
+            data-field="description"
+            ${lockedInputAttrs}
+            style="text-align: right; ${lockedInputStyle}"
+          >
+          ${isDescEdited && day.originalDescription !== undefined ? `<span class="original-value-hint">מקורי: ${escapeSupHtml(day.originalDescription || '(ריק)')}</span>` : ''}
+        </div>
+      </td>
     `;
     tbody.appendChild(tr);
   });
 
+  if (isLockedByAdmin) {
+    return;
+  }
+
+  const persistActiveEdits = () => {
+    if (!activeReviewReport || !activeReviewReport.id) return;
+    if (isSupervisorReportLockedByAdmin(activeReviewReport)) return;
+    if (typeof API !== 'undefined' && typeof API.saveSupervisorEdits === 'function') {
+      const remarksEl = document.getElementById('sup-remarks-input');
+      const remarks = remarksEl ? remarksEl.value.trim() : activeReviewReport.supervisorRemarks;
+      try {
+        API.saveSupervisorEdits(activeReviewReport.id, currentSupervisor, activeReviewReport.daysData, remarks);
+        loadSupervisorData();
+      } catch (err) {
+        console.warn('Supervisor auto-save warning:', err);
+      }
+    }
+  };
+
   // Attach direct edit listener to overtime input cells
   tbody.querySelectorAll('input[type="number"]').forEach(input => {
+    const syncOvertimeChange = (dayObj, rawVal) => {
+      let newVal = Math.round(parseFloat(rawVal) || 0);
+      if (newVal < 0) newVal = 0;
+
+      if (dayObj.originalOvertime === undefined) {
+        dayObj.originalOvertime = Math.round(dayObj.overtimeHours || 0);
+      }
+
+      dayObj.overtimeHours = newVal;
+      dayObj.overtimeHours1 = newVal;
+      dayObj.overtimeHours2 = 0;
+      dayObj.supervisorEditedOvertime = (newVal !== dayObj.originalOvertime);
+      dayObj.supervisorEdited = Boolean(dayObj.supervisorEditedOvertime || isDayDescriptionEdited(dayObj));
+      dayObj.editNote = buildSupervisorDayEditNote(dayObj, currentSupervisor && (currentSupervisor.name || currentSupervisor.full_name));
+      return newVal;
+    };
+
     // Prevent typing decimal point or comma
     input.addEventListener('keydown', (e) => {
       if (e.key === '.' || e.key === ',') {
@@ -417,29 +669,57 @@ function renderSupervisorGrid(report) {
       }
     });
 
+    input.addEventListener('input', (e) => {
+      const idx = parseInt(e.target.dataset.dayIdx, 10);
+      const dayObj = activeReviewReport && activeReviewReport.daysData && activeReviewReport.daysData[idx];
+      if (!dayObj) return;
+      syncOvertimeChange(dayObj, e.target.value);
+      calculateSupervisorTotals();
+    });
+
     input.addEventListener('change', (e) => {
       const idx = parseInt(e.target.dataset.dayIdx, 10);
-      let newVal = Math.round(parseFloat(e.target.value) || 0);
-      if (newVal < 0) newVal = 0;
+      const dayObj = activeReviewReport && activeReviewReport.daysData && activeReviewReport.daysData[idx];
+      if (!dayObj) return;
+      const roundedVal = Math.round(parseFloat(e.target.value) || 0);
+      const newVal = syncOvertimeChange(dayObj, roundedVal);
       e.target.value = newVal;
-      const dayObj = activeReviewReport.daysData[idx];
-
-      if (dayObj.originalOvertime === undefined) {
-        dayObj.originalOvertime = Math.round(dayObj.overtimeHours || 0);
-      }
-
-      if (newVal !== dayObj.originalOvertime) {
-        dayObj.overtimeHours = newVal;
-        dayObj.supervisorEdited = true;
-        dayObj.editNote = `תוקן מ-${dayObj.originalOvertime} שעות ל-${newVal} שעות ע"י המנחה ${currentSupervisor.name}`;
-      } else {
-        dayObj.overtimeHours = newVal;
-        dayObj.supervisorEdited = false;
-      }
 
       renderSupervisorGrid(activeReviewReport);
       calculateSupervisorTotals();
-      showToast(`שעות יום ${dayObj.dayOfMonth} עודכנו ישירות (${newVal} שעות)`, 'info');
+      persistActiveEdits();
+      showToast(`שעות יום ${dayObj.dayOfMonth} עודכנו ונשמרו (${newVal} שעות)`, 'info');
+    });
+  });
+
+  // Attach direct edit listener to activity description input cells
+  tbody.querySelectorAll('input[data-field="description"]').forEach(input => {
+    const syncDescriptionChange = (dayObj, rawVal) => {
+      if (dayObj.originalDescription === undefined) {
+        dayObj.originalDescription = String(dayObj.description || '');
+      }
+      const newDesc = String(rawVal || '');
+      dayObj.description = newDesc;
+      dayObj.supervisorEditedDescription = (newDesc.trim() !== String(dayObj.originalDescription || '').trim());
+      dayObj.supervisorEdited = Boolean(isDayOvertimeEdited(dayObj) || dayObj.supervisorEditedDescription);
+      dayObj.editNote = buildSupervisorDayEditNote(dayObj, currentSupervisor && (currentSupervisor.name || currentSupervisor.full_name));
+    };
+
+    input.addEventListener('input', (e) => {
+      const idx = parseInt(e.target.dataset.dayIdx, 10);
+      const dayObj = activeReviewReport && activeReviewReport.daysData && activeReviewReport.daysData[idx];
+      if (!dayObj) return;
+      syncDescriptionChange(dayObj, e.target.value);
+    });
+
+    input.addEventListener('change', (e) => {
+      const idx = parseInt(e.target.dataset.dayIdx, 10);
+      const dayObj = activeReviewReport && activeReviewReport.daysData && activeReviewReport.daysData[idx];
+      if (!dayObj) return;
+      syncDescriptionChange(dayObj, e.target.value);
+      renderSupervisorGrid(activeReviewReport);
+      persistActiveEdits();
+      showToast(`תיאור הפעילות ליום ${dayObj.dayOfMonth} עודכן ונשמר`, 'info');
     });
   });
 }
@@ -512,8 +792,36 @@ function renderSupervisorAttachments(report) {
   });
 }
 
+function handleSupervisorSaveEdits() {
+  if (!activeReviewReport) return;
+
+  if (isSupervisorReportLockedByAdmin(activeReviewReport)) {
+    showToast('הדוח כבר אושר ע"י הממונה ונעול לשינויים. ניתן לצפות בו בלבד.', 'warning');
+    return;
+  }
+
+  const remarks = document.getElementById('sup-remarks-input') ? document.getElementById('sup-remarks-input').value.trim() : '';
+  try {
+    API.saveSupervisorEdits(activeReviewReport.id, currentSupervisor, activeReviewReport.daysData, remarks);
+    showToast('השינויים בדוח נשמרו בהצלחה', 'success');
+    loadSupervisorData();
+  } catch (err) {
+    showToast(err.message || 'שגיאה בשמירת השינויים בדוח', 'error');
+  }
+}
+
 function handleSupervisorApprove() {
   if (!activeReviewReport) return;
+
+  if (isSupervisorReportLockedByAdmin(activeReviewReport)) {
+    showToast('הדוח כבר אושר ע"י הממונה ונעול לשינויים. ניתן לצפות בו בלבד.', 'warning');
+    return;
+  }
+
+  if (String(activeReviewReport.status || '').toLowerCase() === 'draft') {
+    showToast('לא ניתן לאשר דוח שנמצא במצב טיוטה. הדוח חייב להישלח על ידי המורה תחילה.', 'warning');
+    return;
+  }
 
   const remarks = document.getElementById('sup-remarks-input') ? document.getElementById('sup-remarks-input').value.trim() : '';
   const btnApprove = document.getElementById('sup-btn-approve');
@@ -531,13 +839,18 @@ function handleSupervisorApprove() {
   const adminShort = distAdmin ? String(distAdmin.name || distAdmin.full_name || '').split(/\s*[-–]\s*/)[0].trim() : '';
 
   setTimeout(() => {
-    API.supervisorApprove(activeReviewReport.id, currentSupervisor, remarks, activeReviewReport.daysData);
-    closeModal('supervisor-review-modal');
-    showToast(`הדוח נבדק ואושר בהצלחה והועבר לבדיקת ממונה מחוז ${targetDist}${adminShort ? ' (' + adminShort + ')' : ''}`, 'success');
-    loadSupervisorData();
-    if (btnApprove) {
-      btnApprove.disabled = false;
-      btnApprove.innerHTML = `<span>✅ אישור והעברה לממונה מחוז ${targetDist}${adminShort ? ' (' + adminShort + ')' : ''}</span>`;
+    try {
+      API.supervisorApprove(activeReviewReport.id, currentSupervisor, remarks, activeReviewReport.daysData);
+      closeModal('supervisor-review-modal');
+      showToast(`הדוח נבדק ואושר בהצלחה והועבר לבדיקת ממונה מחוז ${targetDist}${adminShort ? ' (' + adminShort + ')' : ''}`, 'success');
+      loadSupervisorData();
+    } catch (err) {
+      showToast(err.message || 'לא ניתן לאשר את הדוח', 'error');
+    } finally {
+      if (btnApprove) {
+        btnApprove.disabled = false;
+        btnApprove.innerHTML = `<span>✅ אישור והעברה לממונה מחוז ${targetDist}${adminShort ? ' (' + adminShort + ')' : ''}</span>`;
+      }
     }
   }, 500);
 }
@@ -552,6 +865,16 @@ function quickSupervisorApproveReport(reportId) {
     return;
   }
 
+  if (isSupervisorReportLockedByAdmin(report)) {
+    showToast('הדוח כבר אושר ע"י הממונה ונעול לשינויים. ניתן לצפות בו בלבד.', 'warning');
+    return;
+  }
+
+  if (String(report.status || '').toLowerCase() === 'draft') {
+    showToast('לא ניתן לאשר דוח שנמצא במצב טיוטה. הדוח חייב להישלח על ידי המורה תחילה.', 'warning');
+    return;
+  }
+
   const targetDist = (typeof API !== 'undefined' && typeof API.getReportDistrict === 'function')
     ? API.getReportDistrict(report)
     : ((currentSupervisor && currentSupervisor.district) || 'מרכז');
@@ -560,13 +883,22 @@ function quickSupervisorApproveReport(reportId) {
     : null;
   const adminShort = distAdmin ? String(distAdmin.name || distAdmin.full_name || '').split(/\s*[-–]\s*/)[0].trim() : '';
 
-  API.supervisorApprove(report.id, currentSupervisor, report.supervisorRemarks || '', report.daysData);
-  showToast(`הדוח של ${report.teacherName || 'המורה'} אושר בהצלחה והועבר לבדיקת ממונה מחוז ${targetDist}${adminShort ? ' (' + adminShort + ')' : ''}`, 'success');
-  loadSupervisorData();
+  try {
+    API.supervisorApprove(report.id, currentSupervisor, report.supervisorRemarks || '', report.daysData);
+    showToast(`הדוח של ${report.teacherName || 'המורה'} אושר בהצלחה והועבר לבדיקת ממונה מחוז ${targetDist}${adminShort ? ' (' + adminShort + ')' : ''}`, 'success');
+    loadSupervisorData();
+  } catch (err) {
+    showToast(err.message || 'לא ניתן לאשר את הדוח', 'error');
+  }
 }
 
 function handleSupervisorReturn() {
   if (!activeReviewReport) return;
+
+  if (isSupervisorReportLockedByAdmin(activeReviewReport)) {
+    showToast('לא ניתן להחזיר לתיקון דוח שכבר אושר ע"י הממונה. ניתן לצפות בו בלבד.', 'warning');
+    return;
+  }
 
   const remarks = document.getElementById('sup-remarks-input').value.trim();
   if (!remarks) {
@@ -587,6 +919,13 @@ function exportDistrictReports() {
 }
 
 window.addEventListener('shalah:users-synced', () => {
+  if (typeof Auth !== 'undefined' && typeof Auth.getCurrentUser === 'function') {
+    const fresh = Auth.getCurrentUser();
+    if (fresh) currentSupervisor = fresh;
+  }
+  if (typeof Auth !== 'undefined' && typeof Auth.renderHeader === 'function') {
+    Auth.renderHeader('supervisor');
+  }
   loadSupervisorData();
 });
 
@@ -597,9 +936,11 @@ window.addEventListener('shalah:reports-synced', () => {
 // Global window bindings for inline HTML event handlers
 if (typeof window !== 'undefined') {
   window.openSupervisorReviewModal = openSupervisorReviewModal;
+  window.handleSupervisorSaveEdits = handleSupervisorSaveEdits;
   window.handleSupervisorApprove = handleSupervisorApprove;
   window.quickSupervisorApproveReport = quickSupervisorApproveReport;
   window.handleSupervisorReturn = handleSupervisorReturn;
   window.exportDistrictReports = exportDistrictReports;
   window.loadSupervisorData = loadSupervisorData;
+  window.goToSupervisorReportsPage = goToSupervisorReportsPage;
 }

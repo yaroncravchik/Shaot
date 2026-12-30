@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { db } = require('../db/database');
 const { FirestoreDB } = require('../db/firestore-db');
 const { HEBREW_DAY_NAMES, HEBREW_MONTH_NAMES } = require('../services/calendarService');
+const { createFirebaseCustomToken, verifyFirebaseToken } = require('../middleware/authMiddleware');
 
 /**
  * GET /api/principal/review/:token
@@ -75,8 +76,19 @@ router.get('/review/:token', async (req, res) => {
 
         if (fsReport) {
           const teacher = await FirestoreDB.getUserById(fsReport.teacherId || fsReport.user_id);
+          let customToken = null;
+          try {
+            customToken = await createFirebaseCustomToken({
+              id: 'principal_' + (fsReport.id || token),
+              role: 'principal',
+              schoolCode: fsReport.schoolCode || (teacher && teacher.schoolCode) || ''
+            }, { reportId: fsReport.id });
+          } catch (tErr) {
+            console.warn('Principal custom token warning:', tErr.message);
+          }
           return res.json({
             success: true,
+            customToken,
             report: {
               ...fsReport,
               teacherName: fsReport.teacherName || (teacher && (teacher.full_name || teacher.name)),
@@ -117,8 +129,20 @@ router.get('/review/:token', async (req, res) => {
       };
     });
 
+    let customToken = null;
+    try {
+      customToken = await createFirebaseCustomToken({
+        id: 'principal_' + (report.id || token),
+        role: 'principal',
+        schoolCode: report.school_code || ''
+      }, { reportId: report.id });
+    } catch (tErr) {
+      console.warn('Principal custom token warning:', tErr.message);
+    }
+
     return res.json({
       success: true,
+      customToken,
       report: {
         ...report,
         month_name_hebrew: HEBREW_MONTH_NAMES[report.month - 1] || report.month,
@@ -140,7 +164,7 @@ router.get('/review/:token', async (req, res) => {
  * GET /api/principal/report/:reportId
  * Fetch report directly by ID for principal view
  */
-router.get('/report/:reportId', async (req, res) => {
+router.get('/report/:reportId', verifyFirebaseToken, async (req, res) => {
   try {
     const { reportId } = req.params;
     let report = null;
@@ -247,7 +271,9 @@ router.post('/approve/:token', async (req, res) => {
         if (!alreadySupervisorApproved) {
           fsReport.status = 'pending_supervisor';
         }
-        fsReport.principalApprovedAt = new Date().toISOString();
+        const nowIso = new Date().toISOString();
+        fsReport.principalApprovedAt = nowIso;
+        fsReport.updatedAt = nowIso;
         fsReport.principalRemarks = notes || 'מאושר';
         fsReport.auditHistory = fsReport.auditHistory || [];
         fsReport.auditHistory.push({
@@ -350,6 +376,7 @@ router.post('/reject/:token', async (req, res) => {
       if (fsReport) {
         const pName = principal_name || fsReport.principalName || 'מנהל/ת בית הספר';
         fsReport.status = 'returned';
+        fsReport.updatedAt = new Date().toISOString();
         fsReport.principalRemarks = notes.trim();
         fsReport.signatureId = null;
         fsReport.auditHistory = fsReport.auditHistory || [];

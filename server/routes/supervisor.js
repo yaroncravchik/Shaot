@@ -5,6 +5,11 @@ const { db } = require('../db/database');
 const { HEBREW_MONTH_NAMES } = require('../services/calendarService');
 const { generateReportsSummaryExcel } = require('../services/excelService');
 
+function isAdminApprovedStatus(status) {
+  const st = String(status || '').toLowerCase();
+  return st === 'approved_paid' || st === 'approved_for_payment';
+}
+
 /**
  * GET /api/supervisor/reports/:supervisorId
  * Get all reports for teachers in supervisor's district / assigned teachers
@@ -158,7 +163,7 @@ router.get('/reports/:supervisorId', (req, res) => {
 
 /**
  * PUT /api/supervisor/reports/:id/edit-hours
- * Inline table edits: sets supervisor_edited=1, preserves original hours, updates values & notes
+ * Inline table edits: sets supervisor_edited=1, preserves original hours & description, updates values & notes
  */
 router.put('/reports/:id/edit-hours', (req, res) => {
   try {
@@ -169,6 +174,12 @@ router.put('/reports/:id/edit-hours', (req, res) => {
     if (!report) {
       return res.status(404).json({ success: false, error: 'דוח לא נמצא.' });
     }
+    if (isAdminApprovedStatus(report.status)) {
+      return res.status(403).json({
+        success: false,
+        error: 'לא ניתן לערוך דוח שכבר אושר על ידי הממונה. הדוח פתוח לצפייה בלבד.'
+      });
+    }
 
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
@@ -178,9 +189,11 @@ router.put('/reports/:id/edit-hours', (req, res) => {
         UPDATE report_days SET
           overtime_hours = ?,
           absence_hours = ?,
+          activity_description = ?,
           supervisor_edited = 1,
           original_overtime_hours = COALESCE(original_overtime_hours, ?),
           original_absence_hours = COALESCE(original_absence_hours, ?),
+          original_activity_description = COALESCE(original_activity_description, ?),
           supervisor_note = ?
         WHERE report_id = ? AND day_number = ?
       `);
@@ -188,14 +201,30 @@ router.put('/reports/:id/edit-hours', (req, res) => {
       edits.forEach(edit => {
         const currentDay = getDay.get(id, edit.day_number);
         if (currentDay) {
-          const origOt = currentDay.supervisor_edited ? currentDay.original_overtime_hours : currentDay.overtime_hours;
-          const origAbs = currentDay.supervisor_edited ? currentDay.original_absence_hours : currentDay.absence_hours;
+          const origOt = currentDay.original_overtime_hours !== null && currentDay.original_overtime_hours !== undefined
+            ? currentDay.original_overtime_hours
+            : currentDay.overtime_hours;
+          const origAbs = currentDay.original_absence_hours !== null && currentDay.original_absence_hours !== undefined
+            ? currentDay.original_absence_hours
+            : currentDay.absence_hours;
+          const origDesc = currentDay.original_activity_description !== null && currentDay.original_activity_description !== undefined
+            ? currentDay.original_activity_description
+            : (currentDay.activity_description || '');
+
+          const hasOvertimeEdit = edit.overtime_hours !== undefined && edit.overtime_hours !== null && edit.overtime_hours !== '' && Number(edit.overtime_hours) >= 0;
+          const hasAbsenceEdit = edit.absence_hours !== undefined && edit.absence_hours !== null && edit.absence_hours !== '' && Number(edit.absence_hours) >= 0;
+          const hasDescEdit = edit.activity_description !== undefined || edit.description !== undefined;
+          const newDesc = hasDescEdit
+            ? String(edit.activity_description !== undefined ? edit.activity_description : edit.description)
+            : currentDay.activity_description;
 
           updateDay.run(
-            Number(edit.overtime_hours) >= 0 ? Math.round(Number(edit.overtime_hours)) : currentDay.overtime_hours,
-            Number(edit.absence_hours) >= 0 ? Number(edit.absence_hours) : currentDay.absence_hours,
+            hasOvertimeEdit ? Math.round(Number(edit.overtime_hours)) : currentDay.overtime_hours,
+            hasAbsenceEdit ? Number(edit.absence_hours) : currentDay.absence_hours,
+            newDesc,
             origOt,
             origAbs,
+            hasDescEdit ? origDesc : currentDay.original_activity_description,
             edit.supervisor_note || currentDay.supervisor_note || null,
             id,
             edit.day_number
@@ -226,17 +255,17 @@ router.put('/reports/:id/edit-hours', (req, res) => {
       id,
       supervisor_user_id || null,
       supervisor_name || 'מנחה מחוזי',
-      `עריכת שעות ישירה בדוח (עודכנו ${edits ? edits.length : 0} ימים)`,
+      `עריכה ישירה בדוח (עודכנו ${edits ? edits.length : 0} ימים)`,
       now
     );
 
     return res.json({
       success: true,
-      message: 'השעות עודכנו והודגשו בהצלחה בדוח.'
+      message: 'השינויים עודכנו והודגשו בהצלחה בדוח.'
     });
   } catch (err) {
     console.error('Supervisor edit error:', err);
-    return res.status(500).json({ success: false, error: 'שגיאה בעריכת שעות הדוח.' });
+    return res.status(500).json({ success: false, error: 'שגיאה בעריכת הדוח.' });
   }
 });
 
@@ -257,6 +286,19 @@ router.post('/reports/:id/approve', (req, res) => {
     `).get(id);
     if (!report) {
       return res.status(404).json({ success: false, error: 'דוח לא נמצא.' });
+    }
+
+    if (String(report.status || '').toLowerCase() === 'draft') {
+      return res.status(400).json({
+        success: false,
+        error: 'לא ניתן לאשר דוח שנמצא במצב טיוטה. הדוח חייב להישלח על ידי המורה תחילה.'
+      });
+    }
+    if (isAdminApprovedStatus(report.status)) {
+      return res.status(403).json({
+        success: false,
+        error: 'לא ניתן לאשר או לשנות דוח שכבר אושר על ידי הממונה. הדוח פתוח לצפייה בלבד.'
+      });
     }
 
     const targetDistrict = String(report.teacher_district || 'מרכז').trim().replace(/^מחוז\s+/, '') || 'מרכז';
@@ -323,6 +365,12 @@ router.post('/reports/:id/return', (req, res) => {
     const report = db.prepare('SELECT * FROM reports WHERE id = ?').get(id);
     if (!report) {
       return res.status(404).json({ success: false, error: 'דוח לא נמצא.' });
+    }
+    if (isAdminApprovedStatus(report.status)) {
+      return res.status(403).json({
+        success: false,
+        error: 'לא ניתן לערוך דוח שכבר אושר על ידי הממונה. הדוח פתוח לצפייה בלבד.'
+      });
     }
 
     const now = new Date().toISOString().replace('T', ' ').substring(0, 19);

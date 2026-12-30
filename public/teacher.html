@@ -7,8 +7,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=1794500000000">
-  <link rel="stylesheet" href="css/components.css?v=1794500000000">
+  <link rel="stylesheet" href="css/style.css?v=1796000000000">
+  <link rel="stylesheet" href="css/components.css?v=1796000000000">
   <style>
     .teacher-profile-bar {
       background: linear-gradient(135deg, #0c3058 0%, #0056b3 100%);
@@ -198,7 +198,7 @@
       </div>
       <div class="card-body" style="padding:0;">
         <div class="table-responsive" style="margin:0;">
-          <table class="gov-table">
+          <table class="gov-table table-compact">
             <thead>
               <tr>
                 <th>חודש ושנה</th>
@@ -235,7 +235,7 @@
             <span class="auto-save-dot"></span>
             <span id="auto-save-text">שמירה אוטומטית מופעלת</span>
           </div>
-          <button type="button" class="modal-close-btn" onclick="closeModal('monthly-report-modal')">&times;</button>
+          <button type="button" class="modal-close-btn" onclick="closeTeacherReportModal()">&times;</button>
         </div>
       </div>
 
@@ -251,17 +251,17 @@
           <table class="gov-table" id="report-grid-table">
             <thead style="position: sticky; top: 0; z-index: 10;">
               <tr>
-                <th style="width: 45px; text-align: center;">יום</th>
-                <th style="width: 130px; text-align: center;">יום בשבוע ומועדי חופשה</th>
-                <th style="width: 85px; text-align: center;" title="שעות קבועות לפי מערכת השעות שהוגדרה בפרופיל (לקריאה בלבד)">
-                  שעות קבועות<br><small class="text-muted">(לקריאה בלבד)</small>
+                <th style="width: 5%; text-align: center;">יום</th>
+                <th style="width: 14%; text-align: center;">יום בשבוע ומועדי חופשה</th>
+                <th style="width: 8%; text-align: center;" title="שעות קבועות לפי מערכת השעות שהוגדרה בפרופיל (לקריאה בלבד)">
+                  שעות קבועות<br><small class="text-muted">(קריאה בלבד)</small>
                 </th>
-                <th style="width: 80px; text-align: center;">שעות היעדרות</th>
-                <th style="width: 125px; text-align: center;">סיבת היעדרות</th>
-                <th style="width: 85px; text-align: center;">שעות נוספות</th>
-                <th style="width: 150px; text-align: center;">סיבת שעות נוספות<br><small class="text-muted">(עד 2 סיבות)</small></th>
-                <th style="width: 95px; text-align: center;">שכבה / כיתה</th>
-                <th style="min-width: 160px; text-align: right;">פירוט הפעילות</th>
+                <th style="width: 8%; text-align: center;">שעות היעדרות</th>
+                <th style="width: 12%; text-align: center;">סיבת היעדרות</th>
+                <th style="width: 9%; text-align: center;">שעות נוספות</th>
+                <th style="width: 15%; text-align: center;">סיבת שעות נוספות<br><small class="text-muted">(עד 2 סיבות)</small></th>
+                <th style="width: 9%; text-align: center;">שכבה / כיתה</th>
+                <th style="width: 20%; text-align: right;">פירוט הפעילות</th>
               </tr>
             </thead>
             <tbody id="report-grid-tbody">
@@ -318,7 +318,7 @@
           </button>
         </div>
         <div class="flex gap-sm items-center flex-wrap">
-          <button type="button" class="btn btn-secondary" onclick="closeModal('monthly-report-modal')">סגירה</button>
+          <button type="button" class="btn btn-secondary" onclick="closeTeacherReportModal()">סגירה</button>
           <button type="button" id="btn-download-modal-pdf" class="btn btn-outline-primary" style="display:none;">
             <span>📄 הורדת PDF</span>
           </button>
@@ -444,8 +444,11 @@
   <!-- Universal Footer Mount -->
   <div id="gov-footer-mount"></div>
 
-  <script src="js/api.js?v=1794500000000"></script>
-  <script src="js/auth.js?v=1794500000000"></script>
-  <script src="js/teacher.js?v=1794500000000"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="js/firebase-auth-client.js?v=1802000000000"></script>
+  <script src="js/api.js?v=1801000000000"></script>
+  <script src="js/auth.js?v=1801000000000"></script>
+  <script src="js/teacher.js?v=1801000000000"></script>
 </body>
 </html>

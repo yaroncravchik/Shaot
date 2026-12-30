@@ -187,6 +187,7 @@ for (let d = 1; d <= 31; d++) {
     supervisor_edited: 0,
     original_overtime_hours: null,
     original_absence_hours: null,
+    original_activity_description: null,
     supervisor_note: null
   });
 }

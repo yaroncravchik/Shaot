@@ -42,6 +42,7 @@ try {
 
 const USERS_COL = 'users';
 const REPORTS_COL = 'reports';
+const DELETED_REPORTS_COL = 'deleted_reports';
 
 function stripInvisibleChars(str) {
   if (typeof str !== 'string') return '';
@@ -88,46 +89,31 @@ const FirestoreDB = {
       const uPhonePlain = uPhone.replace(/[-\s]/g, '');
       const uIdPlain = uId.replace(/[-\s]/g, '');
 
-      // Effective phone number for users whose phone is empty but ID is a 9-digit cell number (starts with 5)
+      // Effective phone number for legacy users whose phone is empty but ID is a 9-digit cell number (starts with 5)
       const uEffectivePhone = uPhonePlain || (uIdPlain.length === 9 && uIdPlain.startsWith('5') ? '0' + uIdPlain : '');
 
-      // 1. Direct password match
-      if (uPass && (uPass === cleanSecret || uPassPlain === cleanSecretPlain)) {
-        return true;
+      // 1. If the user has an explicit password stored, ONLY that password is valid (no backdoors/fallbacks)
+      if (uPass) {
+        if (uPass === cleanSecret) return true;
+        // Allow ignoring dashes/spaces only when the stored password itself is purely numeric/phone-formatted
+        if (/^[\d\s-]+$/.test(uPass) && uPassPlain === cleanSecretPlain) return true;
+        return false;
       }
-      // 2. Phone match
+
+      // 2. Only when no password is set on the user record, allow full phone number match
       if (uPhonePlain && (uPhonePlain === cleanSecret || uPhonePlain === cleanSecretPlain)) {
         return true;
       }
       if (uEffectivePhone && (uEffectivePhone === cleanSecret || uEffectivePhone === cleanSecretPlain)) {
         return true;
       }
-      if (uEffectivePhone.startsWith('0') && uEffectivePhone.slice(1) === cleanSecretPlain) {
+      if (uEffectivePhone && uEffectivePhone.startsWith('0') && uEffectivePhone.slice(1) === cleanSecretPlain) {
         return true;
       }
-      if (!uEffectivePhone.startsWith('0') && ('0' + uEffectivePhone) === cleanSecretPlain) {
+      if (uEffectivePhone && !uEffectivePhone.startsWith('0') && ('0' + uEffectivePhone) === cleanSecretPlain) {
         return true;
       }
-      // 3. ID number match
-      if (uId && (uId === cleanSecret || uIdPlain === cleanSecretPlain)) {
-        return true;
-      }
-      if (uIdPlain.startsWith('0') && uIdPlain.slice(1) === cleanSecretPlain) {
-        return true;
-      }
-      if (!uIdPlain.startsWith('0') && ('0' + uIdPlain) === cleanSecretPlain) {
-        return true;
-      }
-      // 4. Default / common MoE passwords: 1234 or 123456
-      if (cleanSecretPlain === '1234' || cleanSecretPlain === '123456') {
-        return true;
-      }
-      // 5. Last 4 digits of phone or ID
-      if (cleanSecretPlain.length === 4) {
-        if (uPhonePlain.endsWith(cleanSecretPlain) || uEffectivePhone.endsWith(cleanSecretPlain) || uIdPlain.endsWith(cleanSecretPlain)) {
-          return true;
-        }
-      }
+
       return false;
     };
 
@@ -358,26 +344,190 @@ const FirestoreDB = {
     const userId = stripInvisibleChars(rawId);
     if (!userId) throw new Error('Missing user ID');
 
-    const usernameVal = stripInvisibleChars(String(user.username || userId));
+    let existingData = {};
+    try {
+      const existingDoc = await db.collection(USERS_COL).doc(userId).get();
+      if (existingDoc.exists) {
+        existingData = existingDoc.data() || {};
+      }
+    } catch (e) {}
+
+    const usernameVal = stripInvisibleChars(String(user.username || existingData.username || userId));
     const effectiveIdNum = usernameVal || userId;
+    const resolvedName = stripInvisibleChars(String(user.name || user.full_name || existingData.name || existingData.full_name || ''));
+    const resolvedFullName = stripInvisibleChars(String(user.full_name || user.name || existingData.full_name || existingData.name || ''));
+    const resolvedPhone = stripInvisibleChars(String(user.phone !== undefined ? user.phone : (existingData.phone || '')));
+    const resolvedPassword = stripInvisibleChars(String(
+      user.password !== undefined && String(user.password).trim() !== ''
+        ? user.password
+        : (existingData.password || resolvedPhone || '')
+    ));
+    const prevPassword = stripInvisibleChars(String(existingData.password || ''));
+    const resolvedPasswordChanged = Boolean(
+      user.passwordChanged !== undefined
+        ? user.passwordChanged
+        : (existingData.passwordChanged || (prevPassword && resolvedPassword && resolvedPassword !== prevPassword))
+    );
 
     const cleanUser = {
+      ...existingData,
       ...user,
       id: userId,
       id_number: effectiveIdNum,
       username: usernameVal || userId,
-      name: stripInvisibleChars(String(user.name || user.full_name || '')),
-      full_name: stripInvisibleChars(String(user.full_name || user.name || '')),
-      password: stripInvisibleChars(String(user.password || user.phone || '')),
-      phone: stripInvisibleChars(String(user.phone || '')),
-      role: user.role || 'teacher',
+      name: resolvedName,
+      full_name: resolvedFullName,
+      password: resolvedPassword,
+      passwordChanged: resolvedPasswordChanged,
+      phone: resolvedPhone,
+      role: user.role || existingData.role || 'teacher',
       updated_at: admin.firestore.FieldValue.serverTimestamp()
     };
     delete cleanUser.oldId;
     delete cleanUser.newId;
 
     await db.collection(USERS_COL).doc(userId).set(cleanUser, { merge: true });
-    return this.getUserById(userId);
+    const saved = await this.getUserById(userId);
+
+    if (saved && saved.role === 'teacher' && (saved.weeklySchedule || saved.fieldDays || saved.scheduleNotes)) {
+      await this.cascadeTeacherScheduleToActiveReports(saved).catch(err =>
+        console.warn('Cascade teacher schedule to active reports warning:', err.message)
+      );
+    }
+
+    return saved;
+  },
+
+  async cascadeTeacherScheduleToActiveReports(teacher) {
+    if (!teacher || !teacher.id) return 0;
+    const teacherId = stripInvisibleChars(String(teacher.id));
+    const snap = await db.collection(REPORTS_COL).where('teacherId', '==', teacherId).get();
+    if (snap.empty) return 0;
+
+    const sched = (teacher.weeklySchedule && typeof teacher.weeklySchedule === 'object')
+      ? teacher.weeklySchedule
+      : { 0: 6, 1: 6, 2: 8, 3: 6, 4: 8, 5: 0 };
+    const fDays = Array.isArray(teacher.fieldDays) ? teacher.fieldDays.map(Number) : [2, 4];
+    const notes = (teacher.scheduleNotes && typeof teacher.scheduleNotes === 'object') ? teacher.scheduleNotes : null;
+
+    const defaultSystemNotes = new Set([
+      '',
+      'שעות הוראה בכיתה',
+      "יציאה לסיורי שדה שכבת ט'",
+      "יציאה לסיורי שדה שכבת י'",
+      'יום חופשי / ללא הוראה'
+    ]);
+
+    const batch = db.batch();
+    let updatedCount = 0;
+
+    snap.docs.forEach(doc => {
+      const r = doc.data();
+      if (!r || !['draft', 'returned', 'pending_principal'].includes(r.status)) return;
+      if (!Array.isArray(r.daysData)) return;
+
+      let changed = false;
+      let totalFixed = 0;
+      let totalAbsence = 0;
+      let totalOvertime = 0;
+
+      const updatedDays = r.daysData.map(day => {
+        const d = { ...day };
+        const dow = d.dayOfWeek !== undefined && d.dayOfWeek !== null
+          ? Number(d.dayOfWeek)
+          : (d.dateStr ? new Date(d.dateStr).getDay() : null);
+
+        if (dow !== null && !isNaN(dow) && dow !== 6) {
+          const rawFixed = sched[dow] !== undefined ? sched[dow] : sched[String(dow)];
+          const newFixed = (rawFixed !== undefined && rawFixed !== null && rawFixed !== '') ? (parseFloat(rawFixed) || 0) : 0;
+          const newIsFieldDay = fDays.includes(dow);
+
+          if (Number(d.fixedHours || 0) !== newFixed) {
+            d.fixedHours = newFixed;
+            changed = true;
+          }
+          if (Boolean(d.isFieldDay) !== newIsFieldDay) {
+            d.isFieldDay = newIsFieldDay;
+            changed = true;
+          }
+
+          if (notes) {
+            const rawNote = notes[dow] !== undefined ? notes[dow] : notes[String(dow)];
+            if (rawNote !== undefined) {
+              const newNote = String(rawNote || '').trim();
+              const curDesc = String(d.description || '').trim();
+              if (curDesc === '' || defaultSystemNotes.has(curDesc)) {
+                if (curDesc !== newNote) {
+                  d.description = newNote;
+                  changed = true;
+                }
+              }
+            }
+          }
+        }
+
+        totalFixed += parseFloat(d.fixedHours || 0);
+        totalAbsence += parseFloat(d.absenceHours || 0);
+        totalOvertime += parseFloat(d.overtimeHours || 0);
+        return d;
+      });
+
+      const newPayable = Math.max(0, totalFixed - totalAbsence + totalOvertime);
+      if (
+        Number(r.totalFixedHours || 0) !== totalFixed ||
+        Number(r.totalPayableHours || 0) !== newPayable
+      ) {
+        changed = true;
+      }
+
+      const updateFields = {};
+      if (teacher.principalName && teacher.principalName !== 'מנהל/ת מוסד' && r.principalName !== teacher.principalName) {
+        updateFields.principalName = teacher.principalName;
+        changed = true;
+      }
+      if (teacher.schoolName && r.schoolName !== teacher.schoolName) {
+        updateFields.schoolName = teacher.schoolName;
+        changed = true;
+      }
+      if (teacher.schoolCode && r.schoolCode !== teacher.schoolCode) {
+        updateFields.schoolCode = teacher.schoolCode;
+        changed = true;
+      }
+      if (teacher.district && r.district !== teacher.district) {
+        updateFields.district = teacher.district;
+        changed = true;
+      }
+      if (teacher.municipality && r.municipality !== teacher.municipality) {
+        updateFields.municipality = teacher.municipality;
+        changed = true;
+      }
+      if (teacher.supervisorName && r.supervisorName !== teacher.supervisorName) {
+        updateFields.supervisorName = teacher.supervisorName;
+        changed = true;
+      }
+      if (teacher.supervisorId && r.supervisorId !== teacher.supervisorId) {
+        updateFields.supervisorId = teacher.supervisorId;
+        changed = true;
+      }
+
+      if (changed) {
+        batch.update(doc.ref, {
+          ...updateFields,
+          daysData: updatedDays,
+          totalFixedHours: totalFixed,
+          totalAbsenceHours: totalAbsence,
+          totalOvertimeHours: totalOvertime,
+          totalPayableHours: newPayable,
+          updatedAt: new Date().toISOString()
+        });
+        updatedCount++;
+      }
+    });
+
+    if (updatedCount > 0) {
+      await batch.commit();
+    }
+    return updatedCount;
   },
 
   async saveUsersBatch(usersArray) {
@@ -523,12 +673,47 @@ const FirestoreDB = {
     return { id: doc.id, ...doc.data() };
   },
 
+  async getDeletedReportIds() {
+    const snapshot = await db.collection(DELETED_REPORTS_COL).get();
+    return snapshot.docs.map(doc => doc.id);
+  },
+
+  async isReportDeleted(reportId) {
+    if (!reportId) return false;
+    const doc = await db.collection(DELETED_REPORTS_COL).doc(String(reportId).trim()).get();
+    return doc.exists;
+  },
+
   async saveReport(report) {
-    const reportId = String(report.id);
+    const reportId = String(report.id).trim();
+    if (await this.isReportDeleted(reportId)) {
+      return null;
+    }
+
+    // Defense-in-depth: never allow a stale 'draft' payload to downgrade an already submitted/approved report
+    if (String(report.status || '').toLowerCase() === 'draft') {
+      const existing = await this.getReportById(reportId);
+      const protectedStatuses = new Set([
+        'pending_principal',
+        'pending_supervisor',
+        'supervisor_edited',
+        'pending_admin',
+        'approved_paid',
+        'supervisor_approved',
+        'approved_for_payment'
+      ]);
+      if (existing && protectedStatuses.has(String(existing.status || ''))) {
+        return existing;
+      }
+    }
+
     const dataToSave = {
       ...report,
+      id: reportId,
+      updatedAt: report.updatedAt || new Date().toISOString(),
       updated_at: admin.firestore.FieldValue.serverTimestamp()
     };
+    delete dataToSave._localPendingSync;
 
     if (Array.isArray(dataToSave.attachments)) {
       const processedAttachments = [];
@@ -557,21 +742,27 @@ const FirestoreDB = {
 
   async saveReportsBatch(reportsArray) {
     if (!Array.isArray(reportsArray) || reportsArray.length === 0) return [];
+    const deletedIds = new Set(await this.getDeletedReportIds());
     const saved = [];
     const chunkSize = 400;
 
     for (let i = 0; i < reportsArray.length; i += chunkSize) {
       const chunk = reportsArray.slice(i, i + chunkSize);
       const batch = db.batch();
+      let batchCount = 0;
 
       for (const r of chunk) {
         const reportId = String(r.id || `rep_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`).trim();
+        if (deletedIds.has(reportId)) {
+          continue;
+        }
         const ref = db.collection(REPORTS_COL).doc(reportId);
         const cleanReport = {
           ...r,
           id: reportId,
           updated_at: admin.firestore.FieldValue.serverTimestamp()
         };
+        delete cleanReport._localPendingSync;
         if (Array.isArray(cleanReport.attachments)) {
           const processedAttachments = [];
           for (const att of cleanReport.attachments) {
@@ -593,16 +784,26 @@ const FirestoreDB = {
         }
         batch.set(ref, cleanReport, { merge: true });
         saved.push({ id: reportId, ...cleanReport });
+        batchCount++;
       }
 
-      await batch.commit();
+      if (batchCount > 0) {
+        await batch.commit();
+      }
     }
     return saved;
   },
 
   async deleteReport(reportId) {
     if (!reportId) return false;
-    await db.collection(REPORTS_COL).doc(String(reportId).trim()).delete();
+    const cleanId = String(reportId).trim();
+    const batch = db.batch();
+    batch.delete(db.collection(REPORTS_COL).doc(cleanId));
+    batch.set(db.collection(DELETED_REPORTS_COL).doc(cleanId), {
+      id: cleanId,
+      deletedAt: admin.firestore.FieldValue.serverTimestamp()
+    }, { merge: true });
+    await batch.commit();
     return true;
   },
 

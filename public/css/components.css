@@ -306,16 +306,17 @@
 /* Inline Compact Form Controls for Report Grid */
 .cell-input {
   width: 100%;
-  min-width: 50px;
+  min-width: 0;
   height: 34px;
-  padding: 4px 8px;
-  font-size: 0.875rem;
+  padding: 4px 6px;
+  font-size: 0.84375rem;
   font-family: inherit;
   border: 1px solid var(--outline);
   border-radius: var(--rounded-xs);
   background-color: #ffffff;
   text-align: center;
   transition: all var(--transition-fast);
+  box-sizing: border-box;
 }
 
 .cell-input:focus {
@@ -326,7 +327,7 @@
 
 .cell-input-text {
   text-align: right;
-  min-width: 120px;
+  min-width: 0;
 }
 
 .cell-readonly {
@@ -652,8 +653,10 @@
    6. Tables & Monthly Report Calendar Grid
    ========================================================================== */
 
-.table-responsive {
+.table-responsive,
+.table-container {
   width: 100%;
+  max-width: 100%;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
   margin-bottom: 1rem;
@@ -661,8 +664,10 @@
 
 .gov-table {
   width: 100%;
+  max-width: 100%;
   border-collapse: collapse;
-  font-size: 0.875rem;
+  table-layout: auto;
+  font-size: 0.8125rem;
   text-align: right;
   background-color: var(--surface-container);
 }
@@ -671,17 +676,22 @@
   background-color: var(--surface-container-high);
   color: var(--on-surface);
   font-weight: 600;
-  padding: 12px 14px;
+  padding: 8px 8px;
   border: 1px solid var(--outline);
-  white-space: nowrap;
-  font-size: 0.8125rem;
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.25;
+  font-size: 0.78125rem;
 }
 
 .gov-table td {
-  padding: 10px 12px;
+  padding: 7px 8px;
   border: 1px solid var(--outline);
   color: var(--on-surface);
   vertical-align: middle;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
 }
 
 /* Compact Table Layout for Dashboards & Complex Tables */
@@ -690,31 +700,56 @@
 }
 
 .gov-table.table-compact th {
-  padding: 6px 8px;
-  font-size: 0.78125rem;
+  padding: 6px 6px;
+  font-size: 0.75rem;
+  white-space: normal;
 }
 
 .gov-table.table-compact td {
-  padding: 6px 8px;
+  padding: 5px 6px;
   font-size: 0.8125rem;
 }
 
 .gov-table.table-compact .badge {
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   padding: 2px 6px;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.25;
+}
+
+.gov-table .badge,
+.gov-table .rsa-badge,
+.gov-table code {
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+
+.gov-table .sticky-actions-col {
+  white-space: normal !important;
+}
+
+.gov-table .sticky-actions-col > .flex,
+.gov-table td > .flex {
+  flex-wrap: wrap !important;
+  gap: 4px !important;
 }
 
 .gov-table.table-compact .btn-sm {
-  padding: 3px 8px;
-  font-size: 0.78125rem;
+  padding: 3px 6px;
+  font-size: 0.75rem;
   line-height: 1.2;
+  white-space: normal;
+  text-align: center;
 }
 
 .gov-table.table-compact .cell-truncate {
-  max-width: 125px;
+  max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .gov-table tbody tr:hover {
@@ -976,28 +1011,33 @@
 .modal-container.modal-xl,
 #monthly-report-modal .modal-container,
 #supervisor-review-modal .modal-container,
-#admin-review-modal .modal-container {
-  width: calc(100vw - 28px) !important;
-  max-width: calc(100vw - 28px) !important;
+#admin-review-modal .modal-container,
+#modal-view-report .modal-container {
+  width: calc(100vw - 24px) !important;
+  max-width: calc(100vw - 24px) !important;
   max-height: 96vh !important;
   margin: auto;
 }
 
 #monthly-report-modal .modal-body,
 #supervisor-review-modal .modal-body,
-#admin-review-modal .modal-body {
+#admin-review-modal .modal-body,
+#modal-view-report .modal-body {
   padding: 12px 16px;
   max-height: calc(96vh - 120px);
   overflow-y: auto;
-  overflow-x: auto;
+  overflow-x: hidden;
 }
 
 #report-grid-table,
 #sup-review-grid-table,
-#admin-m-days-table {
+#admin-m-days-table,
+#p-report-table,
+#modal-view-report .gov-table {
   width: 100% !important;
-  min-width: 100% !important;
-  table-layout: auto !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  table-layout: fixed !important;
   border-collapse: collapse;
 }
 
@@ -1006,18 +1046,27 @@
 #sup-review-grid-table th,
 #sup-review-grid-table td,
 #admin-m-days-table th,
-#admin-m-days-table td {
+#admin-m-days-table td,
+#p-report-table th,
+#p-report-table td,
+#modal-view-report .gov-table th,
+#modal-view-report .gov-table td {
   padding: 6px 4px !important;
   font-size: 0.8125rem !important;
   vertical-align: middle;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 #report-grid-table th,
 #sup-review-grid-table th,
-#admin-m-days-table th {
-  padding: 8px 4px !important;
+#admin-m-days-table th,
+#p-report-table th,
+#modal-view-report .gov-table th {
+  padding: 6px 4px !important;
   text-align: center;
-  white-space: nowrap;
+  white-space: normal !important;
+  line-height: 1.2;
 }
 
 #report-grid-table .cell-input,
@@ -1331,5 +1380,74 @@
   border: 1px solid #dee2e6;
   border-radius: 4px;
   padding: 4px;
+}
+
+/* ==========================================================================
+   12. Table Pagination Bar
+   ========================================================================== */
+.pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--outline);
+  background-color: var(--surface-container-low);
+}
+
+.pagination-info {
+  font-size: 0.8125rem;
+  color: var(--on-surface-variant);
+  font-weight: 500;
+}
+
+.pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pagination-btn {
+  min-width: 34px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--rounded-sm, 6px);
+  border: 1px solid var(--outline);
+  background-color: #ffffff;
+  color: var(--on-surface);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--transition-fast, 0.15s ease);
+}
+
+.pagination-btn:hover:not(:disabled):not(.active) {
+  background-color: var(--surface-container-high);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.pagination-btn.active {
+  background-color: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+  cursor: default;
+}
+
+.pagination-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pagination-ellipsis {
+  padding: 0 4px;
+  color: var(--on-surface-variant);
+  font-weight: 600;
+  user-select: none;
 }
 

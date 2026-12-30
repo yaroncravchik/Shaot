@@ -20,9 +20,23 @@ const Auth = {
 
   setCurrentUser(user) {
     if (!user) {
-      localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
+      try {
+        localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
+      } catch (e) {}
     } else {
-      localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(user));
+      const jsonStr = JSON.stringify(user);
+      if (typeof safeSetLocalStorage === 'function') {
+        safeSetLocalStorage(STORAGE_KEYS.CURRENT_USER, jsonStr);
+      } else {
+        try {
+          localStorage.setItem(STORAGE_KEYS.CURRENT_USER, jsonStr);
+        } catch (e) {
+          try {
+            localStorage.removeItem(STORAGE_KEYS.REPORTS);
+            localStorage.setItem(STORAGE_KEYS.CURRENT_USER, jsonStr);
+          } catch (e2) {}
+        }
+      }
     }
   },
 
@@ -51,6 +65,11 @@ const Auth = {
         if (res.ok) {
           const data = await res.json();
           if (data && data.success && data.user) {
+            // Sign into Firebase Auth using the server-issued Custom Token
+            if (data.customToken && window.FirebaseAuthClient) {
+              await window.FirebaseAuthClient.signInWithCustomToken(data.customToken);
+            }
+
             const remoteUser = data.user;
             // Update local storage cache with live user data from Firestore
             const users = API.getUsers();
@@ -170,17 +189,19 @@ const Auth = {
 
       if (!matchId && !matchName) return false;
 
-      const uPass = stripInvisibleChars(u.password).replace(/[-\s]/g, '');
-      const uIdPlain = uId.replace(/[-\s]/g, '');
+      const uPass = stripInvisibleChars(u.password || '').trim();
+      const uPassPlain = uPass.replace(/[-\s]/g, '');
 
-      if (uPass && (uPass === cleanPassword || uPass === cleanPassPlain)) return true;
+      if (uPass) {
+        if (uPass === cleanPassword) return true;
+        if (/^[\d\s-]+$/.test(uPass) && uPassPlain === cleanPassPlain) return true;
+        return false;
+      }
+
       if (uPhone && (uPhone === cleanPassword || uPhone === cleanPassPlain)) return true;
       if (uEffectivePhone && (uEffectivePhone === cleanPassword || uEffectivePhone === cleanPassPlain)) return true;
-      if (uEffectivePhone.startsWith('0') && uEffectivePhone.slice(1) === cleanPassPlain) return true;
-      if (!uEffectivePhone.startsWith('0') && ('0' + uEffectivePhone) === cleanPassPlain) return true;
-      if (uIdPlain && (uIdPlain === cleanPassword || uIdPlain === cleanPassPlain)) return true;
-      if (cleanPassPlain === '1234' || cleanPassPlain === '123456') return true;
-      if (cleanPassPlain.length === 4 && (uPhone.endsWith(cleanPassPlain) || uEffectivePhone.endsWith(cleanPassPlain) || uIdPlain.endsWith(cleanPassPlain))) return true;
+      if (uEffectivePhone && uEffectivePhone.startsWith('0') && uEffectivePhone.slice(1) === cleanPassPlain) return true;
+      if (uEffectivePhone && !uEffectivePhone.startsWith('0') && ('0' + uEffectivePhone) === cleanPassPlain) return true;
 
       return false;
     });
@@ -193,7 +214,10 @@ const Auth = {
     return found;
   },
 
-  logout() {
+  async logout() {
+    if (window.FirebaseAuthClient) {
+      await window.FirebaseAuthClient.signOut();
+    }
     this.setCurrentUser(null);
     window.location.href = 'index.html';
   },
@@ -287,34 +311,10 @@ const Auth = {
 
     let user = this.getCurrentUser();
 
-    // If no user is logged in, default to role matching page
+    // Require an authenticated session — redirect unauthenticated visitors to login
     if (!user) {
-      const users = API.getUsers();
-      if (window.location.pathname.includes('site-admin.html')) {
-        user = users.find(u => u.role === 'site_admin') || {
-          id: 'admin',
-          phone: '0500000000',
-          password: 'Yaron111',
-          name: 'מנהל אתר ראשי',
-          role: 'site_admin',
-          district: 'ארצי'
-        };
-      } else if (window.location.pathname.includes('supervisor.html')) {
-        user = users.find(u => u.role === 'supervisor');
-      } else if (window.location.pathname.includes('admin.html')) {
-        user = users.find(u => u.role === 'admin');
-      } else if (window.location.pathname.includes('principal.html')) {
-        user = users.find(u => u.role === 'principal');
-      } else if (window.location.pathname.includes('teacher.html') || window.location.pathname.includes('profile.html')) {
-        user = users.find(u => u.role === 'teacher');
-      }
-      if (user) {
-        this.setCurrentUser(user);
-        return user;
-      } else {
-        window.location.href = 'index.html';
-        return null;
-      }
+      window.location.href = 'index.html';
+      return null;
     }
 
     // Site admins have access to all admin and supervisor views
@@ -379,7 +379,7 @@ const Auth = {
 
           <div class="header-actions">
             ${user ? `
-              <div class="user-badge">
+              <div class="user-badge" ${user.role === 'supervisor' || user.role === 'admin' || user.role === 'site_admin' || user.role === 'superadmin' ? 'onclick="openChangePasswordModal()" style="cursor:pointer;" title="לחץ לשינוי סיסמת הכניסה"' : ''}>
                 <div class="user-avatar">${(user.name || 'מ').slice(0, 1)}</div>
                 <div class="user-info">
                   <span class="user-name">${user.name}</span>
@@ -387,7 +387,11 @@ const Auth = {
                 </div>
               </div>
 
-
+              ${(user.role === 'supervisor' || user.role === 'admin' || user.role === 'site_admin' || user.role === 'superadmin') ? `
+                <button type="button" class="btn btn-secondary btn-sm" id="header-change-password-btn" onclick="openChangePasswordModal()" title="שינוי סיסמת הכניסה למערכת">
+                  🔑 שינוי סיסמה
+                </button>
+              ` : ''}
 
               ${user.role === 'site_admin' || user.role === 'superadmin' ? `
                 <a href="site-admin.html" class="btn btn-primary btn-sm" title="לוח בקרה מנהל אתר">
@@ -405,6 +409,8 @@ const Auth = {
         </div>
       </header>
     `;
+
+    ensureChangePasswordModalDOM();
   },
 
   /**
@@ -452,5 +458,250 @@ const Auth = {
   }
 };
 
+/**
+ * Ensures the Change Password modal DOM exists on the page
+ */
+function ensureChangePasswordModalDOM() {
+  if (typeof document === 'undefined' || !document.body) return;
+  if (document.getElementById('modal-change-password')) return;
+
+  const modalWrapper = document.createElement('div');
+  modalWrapper.innerHTML = `
+    <div class="modal-backdrop" id="modal-change-password" style="z-index: 10060;">
+      <div class="modal-container" style="max-width: 480px;">
+        <div class="modal-header">
+          <div>
+            <h3 class="modal-title" id="cp-modal-title">🔑 שינוי סיסמת כניסה</h3>
+            <span class="text-muted" id="cp-modal-subtitle" style="font-size:0.8125rem;">עדכון סיסמת הכניסה האישית למערכת של"ח</span>
+          </div>
+          <button type="button" class="modal-close-btn" onclick="closeChangePasswordModal()">&times;</button>
+        </div>
+        <form id="form-change-password" onsubmit="handleChangePasswordSubmit(event)">
+          <div class="modal-body">
+            <div class="card mb-3" style="padding: 12px 14px; background: #f8fafc; border: 1px solid var(--outline, #dee2e6);">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span class="text-muted" style="font-size:0.8125rem;">משתמש מחובר:</span>
+                <strong id="cp-user-name" style="color:#0c3058; font-size:0.9375rem;">—</strong>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span class="text-muted" style="font-size:0.8125rem;">תפקיד:</span>
+                <span id="cp-user-role" class="badge badge-primary" style="font-size:0.75rem;">—</span>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span class="text-muted" style="font-size:0.8125rem;">שם משתמש לכניסה:</span>
+                <code id="cp-username-display" style="background:#e8f4fd; color:#0c3058; padding:2px 8px; border-radius:4px; font-weight:700; font-size:0.875rem;">—</code>
+              </div>
+            </div>
+
+            <div class="form-group mb-2">
+              <label class="form-label" for="cp-current-password">
+                <span>סיסמה נוכחית:</span>
+              </label>
+              <input type="text" id="cp-current-password" class="form-control cell-readonly" readonly style="background:#f1f5f9; font-family:monospace; font-weight:600;">
+            </div>
+
+            <div class="form-group mb-2">
+              <label class="form-label" for="cp-new-password">
+                <span>סיסמה חדשה לכניסה:</span>
+                <span class="required">*</span>
+              </label>
+              <input type="text" id="cp-new-password" class="form-control" required placeholder="הזן סיסמה חדשה..." autocomplete="new-password">
+              <small class="text-muted" style="display:block; margin-top:4px; font-size:0.75rem;">
+                הסיסמה החדשה תשמש אותך בכל כניסה עתידית למערכת
+              </small>
+            </div>
+
+            <div class="form-group mb-2">
+              <label class="form-label" for="cp-confirm-password">
+                <span>אימות סיסמה חדשה:</span>
+              </label>
+              <input type="text" id="cp-confirm-password" class="form-control" placeholder="הזן שוב את הסיסמה החדשה..." autocomplete="new-password">
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="closeChangePasswordModal()">ביטול</button>
+            <button type="submit" id="btn-save-password" class="btn btn-primary">
+              <span>💾 שמור סיסמה חדשה</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+  if (modalWrapper.firstElementChild) {
+    document.body.appendChild(modalWrapper.firstElementChild);
+  }
+}
+
+function openChangePasswordModal() {
+  ensureChangePasswordModalDOM();
+  let user = Auth.getCurrentUser();
+  if (!user) {
+    if (typeof showToast === 'function') {
+      showToast('נא להתחבר למערכת תחילה', 'warning');
+    }
+    return;
+  }
+
+  const targetId = stripInvisibleChars(String(user.username || user.id || user.id_number || ''));
+  if (typeof API !== 'undefined' && typeof API.getUserById === 'function' && targetId) {
+    const freshUser = API.getUserById(targetId);
+    if (freshUser) {
+      user = { ...user, ...freshUser };
+    }
+  }
+
+  const roleLabels = {
+    teacher: 'מורה של"ח',
+    principal: 'מנהל/ת בית ספר',
+    supervisor: 'מנחה מחוזי',
+    admin: 'ממונה מחוזי',
+    site_admin: 'מנהל אתר ראשי',
+    superadmin: 'מנהל אתר'
+  };
+
+  const roleLabel = roleLabels[user.role] || user.role || 'משתמש';
+  const displayName = user.name || user.full_name || targetId;
+  const distSuffix = user.district ? ` (מחוז ${String(user.district).replace(/^מחוז\s+/, '')})` : '';
+
+  const titleEl = document.getElementById('cp-modal-title');
+  if (titleEl) titleEl.textContent = `🔑 שינוי סיסמת כניסה – ${roleLabel}`;
+
+  const nameEl = document.getElementById('cp-user-name');
+  if (nameEl) nameEl.textContent = displayName;
+
+  const roleEl = document.getElementById('cp-user-role');
+  if (roleEl) roleEl.textContent = `${roleLabel}${distSuffix}`;
+
+  const usernameEl = document.getElementById('cp-username-display');
+  if (usernameEl) usernameEl.textContent = targetId;
+
+  const curPassEl = document.getElementById('cp-current-password');
+  if (curPassEl) curPassEl.value = user.password || user.phone || '';
+
+  const newPassEl = document.getElementById('cp-new-password');
+  if (newPassEl) newPassEl.value = '';
+
+  const confirmPassEl = document.getElementById('cp-confirm-password');
+  if (confirmPassEl) confirmPassEl.value = '';
+
+  if (typeof openModal === 'function') {
+    openModal('modal-change-password');
+  } else {
+    const modal = document.getElementById('modal-change-password');
+    if (modal) {
+      modal.classList.add('show');
+      modal.style.display = 'flex';
+    }
+  }
+
+  if (newPassEl) {
+    setTimeout(() => newPassEl.focus(), 100);
+  }
+}
+
+function closeChangePasswordModal() {
+  if (typeof closeModal === 'function') {
+    closeModal('modal-change-password');
+  } else {
+    const modal = document.getElementById('modal-change-password');
+    if (modal) {
+      modal.classList.remove('show');
+      modal.style.display = 'none';
+    }
+  }
+}
+
+async function handleChangePasswordSubmit(e) {
+  if (e && typeof e.preventDefault === 'function') {
+    e.preventDefault();
+  }
+
+  const user = Auth.getCurrentUser();
+  if (!user) {
+    if (typeof showToast === 'function') {
+      showToast('משתמש לא מחובר', 'error');
+    }
+    return false;
+  }
+
+  const newPassEl = document.getElementById('cp-new-password');
+  const confirmPassEl = document.getElementById('cp-confirm-password');
+  const newPassword = stripInvisibleChars(newPassEl ? newPassEl.value : '');
+  const confirmPassword = stripInvisibleChars(confirmPassEl ? confirmPassEl.value : '');
+
+  if (!newPassword) {
+    if (typeof showToast === 'function') {
+      showToast('נא להזין סיסמה חדשה לכניסה', 'warning');
+    }
+    if (newPassEl) newPassEl.focus();
+    return false;
+  }
+
+  if (confirmPassword && confirmPassword !== newPassword) {
+    if (typeof showToast === 'function') {
+      showToast('הסיסמה החדשה ואימות הסיסמה אינם תואמים', 'warning');
+    }
+    if (confirmPassEl) confirmPassEl.focus();
+    return false;
+  }
+
+  const saveBtn = document.getElementById('btn-save-password');
+  if (saveBtn) {
+    saveBtn.disabled = true;
+    saveBtn.innerHTML = '<div class="spinner"></div><span>מעדכן סיסמה...</span>';
+  }
+
+  try {
+    const targetId = stripInvisibleChars(String(user.username || user.id || user.id_number || ''));
+    let updatedUser = null;
+    if (typeof API !== 'undefined' && typeof API.changeUserPassword === 'function') {
+      updatedUser = await API.changeUserPassword(targetId, newPassword, user);
+    } else if (typeof API !== 'undefined' && typeof API.updateUser === 'function') {
+      updatedUser = await API.updateUser(targetId, { password: newPassword }, user);
+    } else {
+      updatedUser = { ...user, password: newPassword, passwordChanged: true };
+      Auth.setCurrentUser(updatedUser);
+    }
+
+    if (updatedUser) {
+      Auth.setCurrentUser(updatedUser);
+      if (typeof window !== 'undefined') {
+        if (window.currentSupervisor && (window.currentSupervisor.id === targetId || window.currentSupervisor.username === targetId)) {
+          window.currentSupervisor = updatedUser;
+        }
+        if (window.currentAdmin && (window.currentAdmin.id === targetId || window.currentAdmin.username === targetId)) {
+          window.currentAdmin = updatedUser;
+        }
+      }
+    }
+
+    closeChangePasswordModal();
+    if (typeof showToast === 'function') {
+      showToast('סיסמת הכניסה עודכנה בהצלחה!', 'success', 'הסיסמה שונתה');
+    }
+  } catch (err) {
+    if (typeof showToast === 'function') {
+      showToast(err.message || 'שגיאה בעדכון הסיסמה', 'error');
+    }
+  } finally {
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.innerHTML = '<span>💾 שמור סיסמה חדשה</span>';
+    }
+  }
+
+  return false;
+}
+
+Auth.openChangePasswordModal = openChangePasswordModal;
+Auth.closeChangePasswordModal = closeChangePasswordModal;
+Auth.handleChangePasswordSubmit = handleChangePasswordSubmit;
+
 // Global window export
 window.Auth = Auth;
+window.openChangePasswordModal = openChangePasswordModal;
+window.closeChangePasswordModal = closeChangePasswordModal;
+window.handleChangePasswordSubmit = handleChangePasswordSubmit;
+window.ensureChangePasswordModalDOM = ensureChangePasswordModalDOM;
+

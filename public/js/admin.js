@@ -5,7 +5,12 @@
 
 let currentAdmin = null;
 let allReportsList = [];
+let adminFilteredReportsCache = [];
+let currentRenderedReports = [];
+let selectedAdminReportIds = new Set();
 let activeAdminReviewReport = null;
+const ADMIN_REPORTS_PAGE_SIZE = 30;
+let adminReportsCurrentPage = 1;
 
 function normalizeAdminDistrict(district) {
   if (typeof API !== 'undefined' && typeof API.normalizeDistrict === 'function') {
@@ -101,6 +106,51 @@ function setupModalButtons() {
   }
 }
 
+function isReportApprovableByAdmin(report) {
+  if (!report) return false;
+  const isApproved = report.status === 'approved_paid' || !!report.signatureId;
+  const isDraft = String(report.status || '').toLowerCase() === 'draft';
+  return !isApproved && !isDraft;
+}
+
+function pruneAdminReportSelection() {
+  const approvableIds = new Set(
+    (allReportsList || []).filter(isReportApprovableByAdmin).map(r => String(r.id))
+  );
+  Array.from(selectedAdminReportIds).forEach(id => {
+    if (!approvableIds.has(String(id))) {
+      selectedAdminReportIds.delete(id);
+    }
+  });
+}
+
+function getFilteredMasterReports() {
+  const searchInput = document.getElementById('admin-search');
+  const statusFilter = document.getElementById('admin-status-filter');
+  const q = searchInput ? searchInput.value.trim().toLowerCase() : '';
+  const st = statusFilter ? statusFilter.value : 'all';
+
+  let filtered = allReportsList;
+
+  if (st === 'pending_admin') {
+    filtered = filtered.filter(r => isPendingAdminStatus(r.status));
+  } else if (st !== 'all') {
+    filtered = filtered.filter(r => r.status === st);
+  }
+
+  if (q) {
+    filtered = filtered.filter(r =>
+      (r.teacherName && r.teacherName.toLowerCase().includes(q)) ||
+      (r.teacherId && String(r.teacherId).includes(q)) ||
+      (r.schoolName && r.schoolName.toLowerCase().includes(q)) ||
+      (r.supervisorName && r.supervisorName.toLowerCase().includes(q)) ||
+      (r.id && String(r.id).toLowerCase().includes(q))
+    );
+  }
+
+  return filtered;
+}
+
 function loadMasterAdminData() {
   const adminDist = getAdminDistrict();
   const rawReports = (API && typeof API.getReports === 'function') ? API.getReports() : [];
@@ -111,13 +161,18 @@ function loadMasterAdminData() {
       : normalizeAdminDistrict(r.district || 'מרכז');
     return repDist === adminDist;
   });
-  renderMasterReportsTable(allReportsList);
+  pruneAdminReportSelection();
+  renderMasterReportsTable(getFilteredMasterReports());
   updateMasterKpis(allReportsList);
+}
+
+function isPendingAdminStatus(status) {
+  return status === 'pending_admin' || status === 'supervisor_edited' || status === 'supervisor_approved';
 }
 
 function updateMasterKpis(reports) {
   const totalCount = reports.length;
-  const pendingAdminCount = reports.filter(r => r.status === 'pending_admin' || r.status === 'supervisor_edited' || r.status === 'pending_supervisor').length;
+  const pendingAdminCount = reports.filter(r => isPendingAdminStatus(r.status)).length;
   const signedCount = reports.filter(r => r.status === 'approved_paid').length;
   
   let totalApprovedOvertimeHours = 0;
@@ -142,76 +197,230 @@ function setupAdminFilters() {
   if (!searchInput || !statusFilter) return;
 
   function applyMasterFilters() {
-    const q = searchInput.value.trim().toLowerCase();
-    const st = statusFilter.value;
-
-    let filtered = allReportsList;
-
-    if (st !== 'all') {
-      filtered = filtered.filter(r => r.status === st);
-    }
-
-    if (q) {
-      filtered = filtered.filter(r =>
-        (r.teacherName && r.teacherName.toLowerCase().includes(q)) ||
-        (r.teacherId && String(r.teacherId).includes(q)) ||
-        (r.schoolName && r.schoolName.toLowerCase().includes(q)) ||
-        (r.supervisorName && r.supervisorName.toLowerCase().includes(q)) ||
-        (r.id && String(r.id).toLowerCase().includes(q))
-      );
-    }
-
-    renderMasterReportsTable(filtered);
+    adminReportsCurrentPage = 1;
+    renderMasterReportsTable(getFilteredMasterReports());
   }
 
   searchInput.addEventListener('input', applyMasterFilters);
   statusFilter.addEventListener('change', applyMasterFilters);
 }
 
+function buildPaginationPageNumbers(currentPage, totalPages) {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, i) => i + 1);
+  }
+  const pages = [1];
+  const start = Math.max(2, currentPage - 1);
+  const end = Math.min(totalPages - 1, currentPage + 1);
+  if (start > 2) pages.push('...');
+  for (let p = start; p <= end; p++) pages.push(p);
+  if (end < totalPages - 1) pages.push('...');
+  pages.push(totalPages);
+  return pages;
+}
+
+function renderAdminReportsPagination(totalItems, totalPages, currentPage) {
+  const container = document.getElementById('admin-reports-pagination');
+  if (!container) return;
+
+  if (totalItems <= ADMIN_REPORTS_PAGE_SIZE || totalPages <= 1) {
+    container.style.display = 'none';
+    container.innerHTML = '';
+    return;
+  }
+
+  const startNum = (currentPage - 1) * ADMIN_REPORTS_PAGE_SIZE + 1;
+  const endNum = Math.min(currentPage * ADMIN_REPORTS_PAGE_SIZE, totalItems);
+  const pageNumbers = buildPaginationPageNumbers(currentPage, totalPages);
+
+  const buttonsHtml = pageNumbers.map(p => {
+    if (p === '...') {
+      return '<span class="pagination-ellipsis">...</span>';
+    }
+    const isActive = p === currentPage;
+    return `<button type="button" class="pagination-btn${isActive ? ' active' : ''}" ${isActive ? 'disabled aria-current="page"' : `onclick="goToAdminReportsPage(${p})"`}>${p}</button>`;
+  }).join('');
+
+  container.style.display = 'flex';
+  container.innerHTML = `
+    <div class="pagination-info">
+      מציג <strong>${startNum}–${endNum}</strong> מתוך <strong>${totalItems}</strong> דוחות (עמוד ${currentPage} מתוך ${totalPages})
+    </div>
+    <div class="pagination-controls">
+      <button type="button" class="pagination-btn" ${currentPage <= 1 ? 'disabled' : `onclick="goToAdminReportsPage(${currentPage - 1})"`}>הקודם</button>
+      ${buttonsHtml}
+      <button type="button" class="pagination-btn" ${currentPage >= totalPages ? 'disabled' : `onclick="goToAdminReportsPage(${currentPage + 1})"`}>הבא</button>
+    </div>
+  `;
+}
+
+function goToAdminReportsPage(page) {
+  const totalPages = Math.max(1, Math.ceil(adminFilteredReportsCache.length / ADMIN_REPORTS_PAGE_SIZE));
+  adminReportsCurrentPage = Math.min(Math.max(1, parseInt(page, 10) || 1), totalPages);
+  renderMasterReportsTable(adminFilteredReportsCache);
+}
+
+function updateBulkApproveUI() {
+  const selectedCount = selectedAdminReportIds.size;
+  const bulkBtn = document.getElementById('btn-bulk-approve-reports');
+  const countBadge = document.getElementById('admin-selected-count-badge');
+  const clearBtn = document.getElementById('btn-clear-selected-reports');
+  const selectAllCb = document.getElementById('admin-select-all-reports');
+
+  if (bulkBtn) {
+    bulkBtn.disabled = selectedCount === 0;
+    bulkBtn.title = selectedCount > 0
+      ? `אישור סופי לתשלום שכר עבור ${selectedCount} דוחות מסומנים`
+      : 'סמן דוחות בטבלה כדי לאשר את כולם בלחיצה אחת';
+  }
+  if (countBadge) {
+    countBadge.textContent = selectedCount;
+    countBadge.style.display = selectedCount > 0 ? 'inline-block' : 'none';
+  }
+  if (clearBtn) {
+    clearBtn.style.display = selectedCount > 0 ? 'inline-flex' : 'none';
+  }
+
+  if (selectAllCb) {
+    const visibleApprovable = (currentRenderedReports || []).filter(isReportApprovableByAdmin);
+    if (visibleApprovable.length === 0) {
+      selectAllCb.checked = false;
+      selectAllCb.indeterminate = false;
+      selectAllCb.disabled = true;
+    } else {
+      selectAllCb.disabled = false;
+      const selectedVisibleCount = visibleApprovable.filter(r => selectedAdminReportIds.has(String(r.id))).length;
+      selectAllCb.checked = selectedVisibleCount === visibleApprovable.length;
+      selectAllCb.indeterminate = selectedVisibleCount > 0 && selectedVisibleCount < visibleApprovable.length;
+    }
+  }
+}
+
+function toggleAdminReportSelection(reportId, isChecked) {
+  const idStr = String(reportId || '').trim();
+  if (!idStr) return;
+
+  if (isChecked) {
+    const report = allReportsList.find(r => String(r.id) === idStr);
+    if (report && isReportApprovableByAdmin(report)) {
+      selectedAdminReportIds.add(idStr);
+    }
+  } else {
+    selectedAdminReportIds.delete(idStr);
+  }
+
+  const tbody = document.getElementById('admin-reports-tbody');
+  if (tbody) {
+    const cb = tbody.querySelector(`.admin-report-checkbox[data-report-id="${CSS.escape ? CSS.escape(idStr) : idStr.replace(/"/g, '\\"')}"]`);
+    if (cb) {
+      const tr = cb.closest('tr');
+      if (tr) tr.classList.toggle('row-selected', selectedAdminReportIds.has(idStr));
+    }
+  }
+
+  updateBulkApproveUI();
+}
+
+function toggleSelectAllAdminReports(isChecked) {
+  const visibleApprovable = (currentRenderedReports || []).filter(isReportApprovableByAdmin);
+  visibleApprovable.forEach(r => {
+    const idStr = String(r.id);
+    if (isChecked) {
+      selectedAdminReportIds.add(idStr);
+    } else {
+      selectedAdminReportIds.delete(idStr);
+    }
+  });
+
+  const tbody = document.getElementById('admin-reports-tbody');
+  if (tbody) {
+    tbody.querySelectorAll('.admin-report-checkbox:not(:disabled)').forEach(cb => {
+      const idStr = cb.getAttribute('data-report-id');
+      const checked = selectedAdminReportIds.has(idStr);
+      cb.checked = checked;
+      const tr = cb.closest('tr');
+      if (tr) tr.classList.toggle('row-selected', checked);
+    });
+  }
+
+  updateBulkApproveUI();
+}
+
+function clearAdminReportSelection() {
+  selectedAdminReportIds.clear();
+  const tbody = document.getElementById('admin-reports-tbody');
+  if (tbody) {
+    tbody.querySelectorAll('.admin-report-checkbox:not(:disabled)').forEach(cb => {
+      cb.checked = false;
+      const tr = cb.closest('tr');
+      if (tr) tr.classList.remove('row-selected');
+    });
+  }
+  updateBulkApproveUI();
+}
+
 function renderMasterReportsTable(reports) {
   const tbody = document.getElementById('admin-reports-tbody');
   if (!tbody) return;
+  adminFilteredReportsCache = Array.isArray(reports) ? reports : [];
+  const totalItems = adminFilteredReportsCache.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / ADMIN_REPORTS_PAGE_SIZE));
+  adminReportsCurrentPage = Math.min(Math.max(1, adminReportsCurrentPage), totalPages);
+  const startIdx = (adminReportsCurrentPage - 1) * ADMIN_REPORTS_PAGE_SIZE;
+  currentRenderedReports = adminFilteredReportsCache.slice(startIdx, startIdx + ADMIN_REPORTS_PAGE_SIZE);
   tbody.innerHTML = '';
 
-  if (reports.length === 0) {
+  if (currentRenderedReports.length === 0) {
     tbody.innerHTML = `<tr><td colspan="10" class="text-center text-muted p-3">לא נמצאו דוחות התואמים את תנאי החיפוש והסינון</td></tr>`;
+    renderAdminReportsPagination(0, 1, 1);
+    updateBulkApproveUI();
     return;
   }
 
   const fallbackDist = getAdminDistrict();
 
-  reports.forEach(r => {
+  currentRenderedReports.forEach(r => {
+    const effectiveReportForStatus = isPendingAdminStatus(r.status) ? { ...r, status: 'pending_admin' } : r;
     const st = (typeof API !== 'undefined' && typeof API.getReportStatusInfo === 'function')
-      ? API.getReportStatusInfo(r)
-      : (REPORT_STATUSES[r.status] || { label: r.status, badgeClass: 'badge-draft' });
+      ? API.getReportStatusInfo(effectiveReportForStatus)
+      : (REPORT_STATUSES[effectiveReportForStatus.status] || { label: r.status, badgeClass: 'badge-draft' });
     const repDist = (typeof API !== 'undefined' && typeof API.getReportDistrict === 'function')
       ? API.getReportDistrict(r)
       : (r.district || fallbackDist);
     const tr = document.createElement('tr');
 
-    let sigHtml = '<span class="text-muted" style="font-size:0.75rem;">ממתין לחתימה</span>';
-    if (r.signatureId || r.status === 'approved_paid') {
-      sigHtml = `
-        <span class="rsa-badge" style="background:#d4edda; color:#155724; border-color:#c3e6cb; font-size:0.71875rem; padding:2px 6px;">
-          אושר ונחתם לתשלום
-        </span>
-      `;
+    const isApproved = r.status === 'approved_paid' || !!r.signatureId;
+    const isDraft = String(r.status || '').toLowerCase() === 'draft';
+    const canApprove = !isApproved && !isDraft;
+    const idStr = String(r.id || '');
+    const safeReportId = idStr.replace(/'/g, "\\'");
+    const isSelected = canApprove && selectedAdminReportIds.has(idStr);
+    if (isSelected) {
+      tr.classList.add('row-selected');
     }
 
-    const isApproved = r.status === 'approved_paid' || !!r.signatureId;
+    const checkboxHtml = canApprove
+      ? `<input type="checkbox" class="admin-report-checkbox" data-report-id="${idStr}" ${isSelected ? 'checked' : ''} onchange="toggleAdminReportSelection('${safeReportId}', this.checked)" aria-label="בחר דוח ${idStr}">`
+      : `<input type="checkbox" class="admin-report-checkbox" disabled title="${isApproved ? 'הדוח כבר אושר ונחתם לתשלום' : 'לא ניתן לאשר דוח שנמצא במצב טיוטה'}" aria-label="לא ניתן לבחור דוח זה">`;
+
     const approveBtnHtml = isApproved
       ? `<button type="button" class="btn btn-sm btn-approved" disabled title="הדוח כבר אושר ונחתם לתשלום" style="padding:3px 8px; font-size:0.75rem;">
           <span>✓ אושר</span>
         </button>`
-      : `<button type="button" class="btn btn-sm btn-success" onclick="quickAdminApproveReport('${r.id}')" title="אישור סופי של הדוח לתשלום שכר" style="padding:3px 8px; font-size:0.75rem;">
-          <span>✓ אישור</span>
-        </button>`;
+      : isDraft
+        ? `<button type="button" class="btn btn-sm btn-secondary" disabled title="לא ניתן לאשר דוח שנמצא במצב טיוטה" style="padding:3px 8px; font-size:0.75rem; opacity:0.55; cursor:not-allowed;">
+            <span>✓ אישור</span>
+          </button>`
+        : `<button type="button" class="btn btn-sm btn-success" onclick="quickAdminApproveReport('${safeReportId}')" title="אישור סופי של הדוח לתשלום שכר" style="padding:3px 8px; font-size:0.75rem;">
+            <span>✓ אישור</span>
+          </button>`;
 
-    const viewBtnHtml = `<button type="button" class="btn btn-sm btn-outline-primary" onclick="openAdminReviewModal('${r.id}')" title="צפייה בפרטי הדוח המלאים" style="padding:3px 8px; font-size:0.75rem;">
+    const viewBtnHtml = `<button type="button" class="btn btn-sm btn-outline-primary" onclick="openAdminReviewModal('${safeReportId}')" title="צפייה בפרטי הדוח המלאים" style="padding:3px 8px; font-size:0.75rem;">
       <span>👁️ צפייה</span>
     </button>`;
 
     tr.innerHTML = `
+      <td style="text-align:center;">${checkboxHtml}</td>
       <td><span style="font-family:monospace; font-size:0.75rem;">${r.id}</span></td>
       <td>
         <a href="javascript:void(0)" class="clickable-teacher-name" onclick="openTeacherProfileModal('${r.teacherId || r.teacherName}')" title="לחץ לצפייה בפרופיל המורה ובמערכת השעות" style="font-size:0.8125rem;">
@@ -225,7 +434,6 @@ function renderMasterReportsTable(reports) {
       <td style="white-space:nowrap; font-size:0.78125rem;">${formatMonthYear(r.year, r.month)}</td>
       <td><span class="badge ${st.badgeClass}" style="font-size:0.75rem; padding:2px 6px;">${st.label}</span></td>
       <td style="white-space:nowrap;"><strong style="color:var(--primary); font-size:0.875rem;">${r.totalOvertimeHours || 0} ש'</strong></td>
-      <td style="white-space:nowrap;">${sigHtml}</td>
       <td style="text-align:center; white-space:nowrap;">
         <div class="flex items-center justify-center gap-xs" style="gap:4px; flex-wrap:nowrap;">
           ${approveBtnHtml}
@@ -235,6 +443,9 @@ function renderMasterReportsTable(reports) {
     `;
     tbody.appendChild(tr);
   });
+
+  renderAdminReportsPagination(totalItems, totalPages, adminReportsCurrentPage);
+  updateBulkApproveUI();
 }
 
 /**
@@ -701,16 +912,28 @@ function openAdminReviewModal(reportId) {
   const btnApprove = document.getElementById('admin-btn-approve-payment');
   if (btnApprove) {
     const isApproved = report.status === 'approved_paid' || !!report.signatureId;
+    const isDraft = String(report.status || '').toLowerCase() === 'draft';
     if (isApproved) {
       btnApprove.disabled = true;
       btnApprove.className = 'btn btn-lg btn-approved';
       btnApprove.innerHTML = '<span>✓ אושר ונחתם לתשלום</span>';
+      btnApprove.title = 'הדוח כבר אושר ונחתם לתשלום';
       btnApprove.style.opacity = '1';
+      btnApprove.style.cursor = '';
+    } else if (isDraft) {
+      btnApprove.disabled = true;
+      btnApprove.className = 'btn btn-lg btn-secondary';
+      btnApprove.innerHTML = '<span>🚫 לא ניתן לאשר (טיוטה)</span>';
+      btnApprove.title = 'לא ניתן לאשר דוח שנמצא במצב טיוטה';
+      btnApprove.style.opacity = '0.6';
+      btnApprove.style.cursor = 'not-allowed';
     } else {
       btnApprove.disabled = false;
       btnApprove.className = 'btn btn-lg btn-success';
       btnApprove.innerHTML = '<span>✓ אישור סופי לתשלום שכר</span>';
+      btnApprove.title = '';
       btnApprove.style.opacity = '1';
+      btnApprove.style.cursor = '';
     }
   }
 
@@ -741,15 +964,38 @@ function renderAdminDaysTable(days, reportParam = null) {
     if (isHoliday) dayTags += `<span class="holiday-tag" style="margin-right:4px;" title="${holidayName}">${holidayName || 'חג/חופשה'}</span>`;
     if (isFieldDay) dayTags += '<span class="field-day-tag" style="margin-right:4px;">יום שדה</span>';
 
+    const escapeAdminVal = (str) => String(str === undefined || str === null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+    const isOvertimeEdited = day.supervisorEditedOvertime !== undefined
+      ? Boolean(day.supervisorEditedOvertime)
+      : (Boolean(day.supervisorEdited) && !day.supervisorEditedDescription);
+    const isDescEdited = Boolean(day.supervisorEditedDescription);
+
     const hasTwoOt = Boolean(day.overtimeReason1 && day.overtimeReason2);
     let overtimeCellHtml = day.overtimeHours
       ? (hasTwoOt ? `<strong>${day.overtimeHours}</strong> <small class="text-muted">(${day.overtimeHours1 || 0}+${day.overtimeHours2 || 0})</small>` : `<strong>${day.overtimeHours}</strong>`)
       : '-';
-    if (day.supervisorEdited) {
+    if (isOvertimeEdited) {
       overtimeCellHtml = `
-        <span class="supervisor-edited-cell" style="padding:2px 6px; border-radius:4px;" title="${day.editNote}">
+        <span class="supervisor-edited-cell" style="padding:2px 6px; border-radius:4px;" title="${escapeAdminVal(day.editNote || '')}">
           ${day.overtimeHours} (תוקן)
         </span>
+      `;
+    }
+
+    let descCellHtml = escapeAdminVal(day.description || '-');
+    if (isDescEdited) {
+      const origDescText = `מקורי: ${day.originalDescription ? day.originalDescription : '(ריק)'}`;
+      descCellHtml = `
+        <div class="supervisor-edited-cell" style="padding:2px 6px; border-radius:4px;" title="${escapeAdminVal(day.editNote || origDescText)}">
+          ${escapeAdminVal(day.description || '-')}
+          <span class="original-value-hint">${escapeAdminVal(origDescText)}</span>
+        </div>
       `;
     }
 
@@ -765,7 +1011,7 @@ function renderAdminDaysTable(days, reportParam = null) {
       <td style="text-align:center;">${overtimeCellHtml}</td>
       <td>${day.overtimeReason || '-'}</td>
       <td>${day.gradeClass || '-'}</td>
-      <td>${day.description || '-'}</td>
+      <td>${descCellHtml}</td>
       <td>${day.supervisorEdited ? '<span class="badge badge-warning">עודכן ע"י מנחה</span>' : '<span class="text-muted">—</span>'}</td>
     `;
     tbody.appendChild(tr);
@@ -775,6 +1021,11 @@ function renderAdminDaysTable(days, reportParam = null) {
 function handleAdminFinalApprove() {
   if (!activeAdminReviewReport) return;
 
+  if (String(activeAdminReviewReport.status || '').toLowerCase() === 'draft') {
+    showToast('לא ניתן לאשר דוח שנמצא במצב טיוטה. הדוח חייב להישלח על ידי המורה תחילה.', 'warning');
+    return;
+  }
+
   const btnApprove = document.getElementById('admin-btn-approve-payment');
   if (btnApprove) {
     btnApprove.disabled = true;
@@ -782,16 +1033,21 @@ function handleAdminFinalApprove() {
   }
 
   setTimeout(() => {
-    const adminDist = getAdminDistrict();
-    const adminUser = currentAdmin || (typeof Auth !== 'undefined' && typeof Auth.getCurrentUser === 'function' ? Auth.getCurrentUser() : null) || { name: `ממונה מחוז ${adminDist}`, role: 'admin', district: adminDist };
-    const approvedReport = API.adminFinalApprove(activeAdminReviewReport.id, adminUser);
-    closeModal('admin-review-modal');
-    showToast(`הדוח אושר סופית לתשלום שכר! הונפקה חתימה מאובטחת: ${approvedReport.signatureId}`, 'success', 'אושר לתשלום');
+    try {
+      const adminDist = getAdminDistrict();
+      const adminUser = currentAdmin || (typeof Auth !== 'undefined' && typeof Auth.getCurrentUser === 'function' ? Auth.getCurrentUser() : null) || { name: `ממונה מחוז ${adminDist}`, role: 'admin', district: adminDist };
+      const approvedReport = API.adminFinalApprove(activeAdminReviewReport.id, adminUser);
+      closeModal('admin-review-modal');
+      showToast(`הדוח אושר סופית לתשלום שכר! הונפקה חתימה מאובטחת: ${approvedReport.signatureId}`, 'success', 'אושר לתשלום');
 
-    loadMasterAdminData();
-    if (btnApprove) {
-      btnApprove.disabled = false;
-      btnApprove.innerHTML = '<span>אישור סופי לתשלום שכר</span>';
+      loadMasterAdminData();
+    } catch (err) {
+      showToast(err.message || 'שגיאה באישור הדוח', 'error');
+    } finally {
+      if (btnApprove) {
+        btnApprove.disabled = false;
+        btnApprove.innerHTML = '<span>✓ אישור סופי לתשלום שכר</span>';
+      }
     }
   }, 600);
 }
@@ -817,9 +1073,183 @@ function handleAdminReturnConfirm() {
   loadMasterAdminData();
 }
 
+function getAdminLastExcelExportStorageKey() {
+  const adminId = (currentAdmin && (currentAdmin.id || currentAdmin.username)) || getAdminDistrict() || 'default';
+  return `shalah_admin_last_excel_export_${adminId}`;
+}
+
+function getAdminLastExcelExportAt() {
+  if (currentAdmin && currentAdmin.lastExcelExportAt) {
+    return currentAdmin.lastExcelExportAt;
+  }
+  if (currentAdmin && typeof API !== 'undefined' && typeof API.getUserById === 'function') {
+    const liveUser = API.getUserById(currentAdmin.id || currentAdmin.username);
+    if (liveUser && liveUser.lastExcelExportAt) {
+      return liveUser.lastExcelExportAt;
+    }
+  }
+  try {
+    return localStorage.getItem(getAdminLastExcelExportStorageKey()) || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function setAdminLastExcelExportAt(isoTimestamp) {
+  try {
+    localStorage.setItem(getAdminLastExcelExportStorageKey(), isoTimestamp);
+  } catch (e) {}
+
+  if (currentAdmin) {
+    currentAdmin.lastExcelExportAt = isoTimestamp;
+    if (typeof Auth !== 'undefined' && typeof Auth.setCurrentUser === 'function') {
+      Auth.setCurrentUser(currentAdmin);
+    }
+    if (typeof API !== 'undefined' && typeof API.getUsers === 'function' && typeof API.saveUsers === 'function') {
+      const users = API.getUsers();
+      const targetId = String(currentAdmin.id || currentAdmin.username || '').trim();
+      const idx = users.findIndex(u => u && (String(u.id || '').trim() === targetId || String(u.username || '').trim() === targetId));
+      if (idx >= 0) {
+        users[idx].lastExcelExportAt = isoTimestamp;
+        API.saveUsers(users);
+      }
+      if (typeof fetch !== 'undefined' && targetId) {
+        try {
+          await fetch('/api/users/' + encodeURIComponent(targetId), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...(idx >= 0 ? users[idx] : currentAdmin), lastExcelExportAt: isoTimestamp })
+          });
+        } catch (err) {
+          console.warn('Firestore lastExcelExportAt update warning:', err);
+        }
+      }
+    }
+  }
+}
+
+function getReportAdminApprovalTimestamp(report) {
+  if (!report) return 0;
+  const rawDate = report.adminApprovedAt || report.updatedAt || report.supervisorApprovedAt || report.submittedAt;
+  if (!rawDate) return 0;
+  const t = new Date(rawDate).getTime();
+  return isNaN(t) ? 0 : t;
+}
+
+function getFilteredAdminExportReports(mode) {
+  const approvedReports = (allReportsList || []).filter(r => r && (r.status === 'approved_paid' || !!r.signatureId || !!r.adminApprovedAt));
+  const nowMs = Date.now();
+
+  if (mode === 'since_last_export') {
+    const lastExportIso = getAdminLastExcelExportAt();
+    if (!lastExportIso) {
+      return approvedReports;
+    }
+    const lastExportMs = new Date(lastExportIso).getTime();
+    if (isNaN(lastExportMs) || lastExportMs <= 0) {
+      return approvedReports;
+    }
+    return approvedReports.filter(r => getReportAdminApprovalTimestamp(r) > lastExportMs);
+  }
+
+  // Default: last_30_days
+  const thirtyDaysAgoMs = nowMs - (30 * 24 * 60 * 60 * 1000);
+  return approvedReports.filter(r => {
+    const ts = getReportAdminApprovalTimestamp(r);
+    return ts >= thirtyDaysAgoMs;
+  });
+}
+
+function updateAdminExportPreview() {
+  const modeRadio = document.querySelector('input[name="admin-export-mode"]:checked');
+  const mode = modeRadio ? modeRadio.value : 'last_30_days';
+
+  const last30Reports = getFilteredAdminExportReports('last_30_days');
+  const sinceLastReports = getFilteredAdminExportReports('since_last_export');
+  const lastExportIso = getAdminLastExcelExportAt();
+
+  const last30DescEl = document.getElementById('export-mode-last-30-desc');
+  if (last30DescEl) {
+    last30DescEl.textContent = `נמצאו ${last30Reports.length} דוחות שאושרו על ידי הממונה ב-30 הימים האחרונים`;
+  }
+
+  const sinceLastDescEl = document.getElementById('export-mode-since-last-desc');
+  if (sinceLastDescEl) {
+    if (lastExportIso) {
+      sinceLastDescEl.textContent = `הפקה אחרונה: ${formatDateTime(lastExportIso)} • נמצאו ${sinceLastReports.length} דוחות שאושרו מאז`;
+    } else {
+      sinceLastDescEl.textContent = `טרם הופק דוח אקסל בעבר • ייכללו כל ${sinceLastReports.length} הדוחות שאושרו על ידי הממונה`;
+    }
+  }
+
+  const selectedReports = mode === 'since_last_export' ? sinceLastReports : last30Reports;
+  let totalOvertimeDaysCount = 0;
+  let totalOvertimeHoursSum = 0;
+  selectedReports.forEach(r => {
+    const days = Array.isArray(r.daysData) ? r.daysData : (Array.isArray(r.days) ? r.days : []);
+    days.forEach(d => {
+      const h = Number(d && (d.overtimeHours !== undefined ? d.overtimeHours : d.overtime_hours) || 0);
+      if (h > 0) {
+        totalOvertimeDaysCount++;
+        totalOvertimeHoursSum += h;
+      }
+    });
+  });
+
+  const summaryBoxEl = document.getElementById('admin-export-summary-box');
+  if (summaryBoxEl) {
+    if (selectedReports.length === 0) {
+      summaryBoxEl.innerHTML = `<span style="color:#856404;">⚠️ לא נמצאו דוחות שאושרו על ידי הממונה בטווח שנבחר.</span>`;
+    } else {
+      summaryBoxEl.innerHTML = `
+        <div><strong>סיכום נתונים לייצוא:</strong></div>
+        <div style="margin-top:4px;">
+          • <strong>${selectedReports.length}</strong> דוחות מורים מאושרים<br>
+          • <strong>${totalOvertimeDaysCount}</strong> ימי דיווח שעות נוספות (סה"כ <strong>${totalOvertimeHoursSum}</strong> שעות נוספות)
+        </div>
+      `;
+    }
+  }
+
+  const confirmBtn = document.getElementById('btn-confirm-admin-export');
+  if (confirmBtn) {
+    confirmBtn.disabled = selectedReports.length === 0;
+  }
+}
+
 function exportMasterReports() {
   const adminDist = getAdminDistrict();
-  exportReportsToExcel(allReportsList, `shalah_master_${adminDist}_district_reports_2026.csv`);
+  const subtitleEl = document.getElementById('admin-export-modal-subtitle');
+  if (subtitleEl) {
+    subtitleEl.textContent = `מחוז ${adminDist} – בחר את טווח הדוחות שאושרו על ידי הממונה לייצוא`;
+  }
+  updateAdminExportPreview();
+  openModal('admin-export-excel-modal');
+}
+
+async function confirmAdminExcelExport() {
+  const modeRadio = document.querySelector('input[name="admin-export-mode"]:checked');
+  const mode = modeRadio ? modeRadio.value : 'last_30_days';
+  const adminDist = getAdminDistrict();
+  const reportsToExport = getFilteredAdminExportReports(mode);
+
+  if (!reportsToExport || reportsToExport.length === 0) {
+    showToast('אין דוחות מאושרים בטווח שנבחר לייצוא', 'warning');
+    return;
+  }
+
+  const modeSlug = mode === 'since_last_export' ? 'since_last_export' : 'last_30_days';
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const filename = `shalah_approved_overtime_${adminDist}_${modeSlug}_${dateStr}.csv`;
+
+  const exported = (typeof exportAdminOvertimeReportsToExcel === 'function')
+    ? exportAdminOvertimeReportsToExcel(reportsToExport, filename)
+    : API.exportAdminOvertimeReportsToExcel(reportsToExport, filename);
+
+  if (exported) {
+    await setAdminLastExcelExportAt(new Date().toISOString());
+    closeModal('admin-export-excel-modal');
+  }
 }
 
 function quickAdminApproveReport(reportId) {
@@ -828,6 +1258,11 @@ function quickAdminApproveReport(reportId) {
 
   if (report.status === 'approved_paid' || report.signatureId) {
     showToast('הדוח כבר אושר ונחתם לתשלום', 'info');
+    return;
+  }
+
+  if (String(report.status || '').toLowerCase() === 'draft') {
+    showToast('לא ניתן לאשר דוח שנמצא במצב טיוטה. הדוח חייב להישלח על ידי המורה תחילה.', 'warning');
     return;
   }
 
@@ -845,6 +1280,76 @@ function quickAdminApproveReport(reportId) {
   }
 }
 
+function bulkAdminApproveReports() {
+  pruneAdminReportSelection();
+  const targetIds = Array.from(selectedAdminReportIds);
+
+  if (targetIds.length === 0) {
+    showToast('יש לסמן לפחות דוח אחד לאישור', 'warning');
+    return;
+  }
+
+  const targetReports = targetIds
+    .map(id => allReportsList.find(r => String(r.id) === String(id)) || (API && typeof API.getReportById === 'function' ? API.getReportById(id) : null))
+    .filter(isReportApprovableByAdmin);
+
+  if (targetReports.length === 0) {
+    clearAdminReportSelection();
+    showToast('אין דוחות תקינים לאישור מבין הדוחות שסומנו', 'warning');
+    return;
+  }
+
+  const confirmMsg = targetReports.length === 1
+    ? `האם לאשר סופית לתשלום שכר את דוח השעות של המורה ${targetReports[0].teacherName || 'מורה'} (${formatMonthYear(targetReports[0].year, targetReports[0].month)})?`
+    : `האם לאשר סופית לתשלום שכר את ${targetReports.length} הדוחות המסומנים?`;
+
+  if (!confirm(confirmMsg)) {
+    return;
+  }
+
+  const adminDist = getAdminDistrict();
+  const adminUser = currentAdmin || (typeof Auth !== 'undefined' && typeof Auth.getCurrentUser === 'function' ? Auth.getCurrentUser() : null) || { name: `ממונה מחוז ${adminDist}`, role: 'admin', district: adminDist };
+  const validIds = targetReports.map(r => r.id);
+
+  try {
+    let result;
+    if (API && typeof API.adminBulkFinalApprove === 'function') {
+      result = API.adminBulkFinalApprove(validIds, adminUser);
+    } else {
+      const approved = [];
+      const errors = [];
+      validIds.forEach(id => {
+        try {
+          approved.push(API.adminFinalApprove(id, adminUser));
+        } catch (err) {
+          errors.push({ id, reason: err.message });
+        }
+      });
+      result = { approved, skipped: [], errors };
+    }
+
+    const approvedCount = result.approved ? result.approved.length : 0;
+    const failedCount = (result.errors ? result.errors.length : 0) + (result.skipped ? result.skipped.length : 0);
+
+    validIds.forEach(id => selectedAdminReportIds.delete(String(id)));
+    loadMasterAdminData();
+
+    if (approvedCount > 0 && failedCount === 0) {
+      const msg = approvedCount === 1
+        ? `הדוח של ${result.approved[0].teacherName || 'המורה'} אושר סופית לתשלום! מזהה חתימה: ${result.approved[0].signatureId}`
+        : `אושרו בהצלחה ${approvedCount} דוחות לתשלום שכר ונחתמו דיגיטלית!`;
+      showToast(msg, 'success', 'אישור מרוכז הושלם');
+    } else if (approvedCount > 0) {
+      showToast(`אושרו ${approvedCount} דוחות לתשלום (${failedCount} דוחות דולגו או לא אושרו)`, 'warning', 'אישור מרוכז חלקי');
+    } else {
+      const firstErr = (result.errors && result.errors[0] && result.errors[0].reason) || (result.skipped && result.skipped[0] && result.skipped[0].reason) || 'לא ניתן היה לאשר את הדוחות המסומנים';
+      showToast(firstErr, 'error');
+    }
+  } catch (err) {
+    showToast(err.message || 'שגיאה באישור המרוכז של הדוחות', 'error');
+  }
+}
+
 // Global window bindings for inline HTML event handlers
 window.openAddTeacherModal = openAddTeacherModal;
 window.openAddSupervisorModal = openAddSupervisorModal;
@@ -857,9 +1362,16 @@ window.promptDeleteUserFromAdminEdit = promptDeleteUserFromAdminEdit;
 window.openAdminReviewModal = openAdminReviewModal;
 window.handleAdminFinalApprove = handleAdminFinalApprove;
 window.quickAdminApproveReport = quickAdminApproveReport;
+window.bulkAdminApproveReports = bulkAdminApproveReports;
+window.toggleAdminReportSelection = toggleAdminReportSelection;
+window.toggleSelectAllAdminReports = toggleSelectAllAdminReports;
+window.clearAdminReportSelection = clearAdminReportSelection;
+window.goToAdminReportsPage = goToAdminReportsPage;
 window.openAdminReturnModal = openAdminReturnModal;
 window.handleAdminReturnConfirm = handleAdminReturnConfirm;
 window.exportMasterReports = exportMasterReports;
+window.updateAdminExportPreview = updateAdminExportPreview;
+window.confirmAdminExcelExport = confirmAdminExcelExport;
 window.loadSupervisorsList = loadSupervisorsList;
 window.loadRosterUsers = loadRosterUsers;
 window.loadMasterAdminData = loadMasterAdminData;

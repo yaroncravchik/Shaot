@@ -777,8 +777,11 @@ function generateSampleDaysData(year, month, weeklySchedule = {}, fieldDays = []
     const vac = getMoEVacationInfo(year, month, d);
     const isHoliday = vac.isHoliday;
     const holidayName = vac.name || '';
-    const isFieldDay = fieldDays.includes(dayOfWeek);
-    const fixedHours = weeklySchedule[dayOfWeek] || 0;
+    const isFieldDay = Array.isArray(fieldDays) && fieldDays.map(Number).includes(dayOfWeek);
+    const rawFixed = weeklySchedule && weeklySchedule[dayOfWeek] !== undefined
+      ? weeklySchedule[dayOfWeek]
+      : (weeklySchedule && weeklySchedule[String(dayOfWeek)] !== undefined ? weeklySchedule[String(dayOfWeek)] : 0);
+    const fixedHours = parseFloat(rawFixed) || 0;
 
     const ovr = overrideMap[d] || {};
 
@@ -839,14 +842,61 @@ function normalizeOvertimeReason(reason) {
   return normalizeSingleOvertimeReason(r);
 }
 
+function safeSetLocalStorage(key, valueStr) {
+  try {
+    localStorage.setItem(key, valueStr);
+    return true;
+  } catch (e) {
+    try {
+      // Strip heavy base64 dataUrl/base64Data from cached reports to free quota
+      const rawReports = localStorage.getItem(STORAGE_KEYS.REPORTS);
+      if (rawReports) {
+        const parsed = JSON.parse(rawReports);
+        if (Array.isArray(parsed)) {
+          parsed.forEach(rep => {
+            if (rep && Array.isArray(rep.attachments)) {
+              rep.attachments = rep.attachments.map(a => {
+                if (a && (a.dataUrl || a.base64Data)) {
+                  const copy = { ...a };
+                  delete copy.dataUrl;
+                  delete copy.base64Data;
+                  return copy;
+                }
+                return a;
+              });
+            }
+          });
+          localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(parsed));
+        }
+      }
+      localStorage.setItem(key, valueStr);
+      return true;
+    } catch (e2) {
+      if (key !== STORAGE_KEYS.REPORTS) {
+        try {
+          localStorage.removeItem(STORAGE_KEYS.REPORTS);
+          localStorage.setItem(key, valueStr);
+          return true;
+        } catch (e3) {}
+      }
+      console.warn('safeSetLocalStorage quota warning for key ' + key + ':', e2);
+      return false;
+    }
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.safeSetLocalStorage = safeSetLocalStorage;
+}
+
 function initStorage() {
   // Migrate users from previous versions if needed
   if (!localStorage.getItem(STORAGE_KEYS.USERS)) {
     const v2Users = localStorage.getItem('shalah_users_v2');
     if (v2Users) {
-      localStorage.setItem(STORAGE_KEYS.USERS, v2Users);
+      safeSetLocalStorage(STORAGE_KEYS.USERS, v2Users);
     } else {
-      localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(getInitialSeedUsers()));
+      safeSetLocalStorage(STORAGE_KEYS.USERS, JSON.stringify(getInitialSeedUsers()));
     }
   } else {
     // Normalize stored users: ensure password and phone are decoupled and properly set
@@ -888,7 +938,7 @@ function initStorage() {
       }
 
       if (usersUpdated) {
-        localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(storedUsers));
+        safeSetLocalStorage(STORAGE_KEYS.USERS, JSON.stringify(storedUsers));
       }
     } catch (e) {
       // Ignore parse error
@@ -910,12 +960,12 @@ function initStorage() {
             });
           }
         });
-        localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(parsed));
+        safeSetLocalStorage(STORAGE_KEYS.REPORTS, JSON.stringify(parsed));
       } catch (e) {
-        localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(getInitialSeedReports()));
+        safeSetLocalStorage(STORAGE_KEYS.REPORTS, JSON.stringify(getInitialSeedReports()));
       }
     } else {
-      localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(getInitialSeedReports()));
+      safeSetLocalStorage(STORAGE_KEYS.REPORTS, JSON.stringify(getInitialSeedReports()));
     }
   } else {
     // Normalize existing reports in v3
@@ -936,7 +986,7 @@ function initStorage() {
         }
       });
       if (updated) {
-        localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(existing));
+        safeSetLocalStorage(STORAGE_KEYS.REPORTS, JSON.stringify(existing));
       }
     } catch (e) {
       // Ignore parse error
@@ -993,6 +1043,8 @@ const API = {
     return 'shalah.system.reports@gmail.com';
   },
 
+  _savingUserIds: new Set(),
+
   async syncUsersWithFirestore() {
     if (typeof fetch === 'undefined') return this.getUsers();
     try {
@@ -1001,21 +1053,84 @@ const API = {
         const data = await res.json();
         if (data && data.success && Array.isArray(data.users) && data.users.length > 0) {
           const remoteUsers = data.users;
+          const localUsers = this.getUsers();
           const strip = (s) => String(s || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '').trim();
+
+          const getTimestampMs = (uObj) => {
+            if (!uObj) return 0;
+            const candidates = [
+              uObj.updatedAt,
+              uObj.consentDate,
+              uObj.updated_at && typeof uObj.updated_at === 'string' ? uObj.updated_at : null,
+              uObj.updated_at && typeof uObj.updated_at._seconds === 'number' ? uObj.updated_at._seconds * 1000 : null,
+              uObj.updated_at && typeof uObj.updated_at.seconds === 'number' ? uObj.updated_at.seconds * 1000 : null
+            ];
+            let maxMs = 0;
+            for (const c of candidates) {
+              if (c) {
+                const ms = typeof c === 'number' ? c : new Date(c).getTime();
+                if (!isNaN(ms) && ms > maxMs) maxMs = ms;
+              }
+            }
+            return maxMs;
+          };
+
+          const localMap = new Map();
+          for (const lu of localUsers) {
+            const lKey = strip(lu && (lu.username || lu.id || lu.id_number));
+            if (lKey) localMap.set(lKey, lu);
+          }
 
           const mergedMap = new Map();
           for (const u of remoteUsers) {
             const key = strip(u && (u.username || u.id || u.id_number));
             if (key) {
-              mergedMap.set(key, {
+              const normalizedRemote = {
                 ...u,
                 id: key,
                 id_number: key,
                 username: u.username || key,
                 name: u.name || u.full_name || key,
                 full_name: u.full_name || u.name || key,
-                password: u.password || u.phone || ''
-              });
+                password: u.password || u.phone || '',
+                passwordChanged: Boolean(u.passwordChanged)
+              };
+              const existingLocal = localMap.get(key);
+              const isCurrentlySaving = this._savingUserIds && this._savingUserIds.has(key);
+              const localVer = Number(existingLocal && existingLocal.profileVersion) || 0;
+              const remoteVer = Number(normalizedRemote && normalizedRemote.profileVersion) || 0;
+              const localTs = getTimestampMs(existingLocal);
+              const remoteTs = getTimestampMs(normalizedRemote);
+
+              const localIsNewer = Boolean(
+                existingLocal && (
+                  isCurrentlySaving ||
+                  (localVer > 0 && localVer > remoteVer) ||
+                  (localVer === remoteVer && localTs > 0 && localTs > remoteTs)
+                )
+              );
+
+              if (localIsNewer) {
+                const preserved = { ...normalizedRemote, ...existingLocal, id: key, id_number: key, username: existingLocal.username || key };
+                mergedMap.set(key, preserved);
+                if (!isCurrentlySaving) {
+                  // Re-push newer local user state to Firestore so remote catches up
+                  fetch('/api/users/' + encodeURIComponent(key), {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(preserved)
+                  }).catch(() => {});
+                }
+              } else {
+                mergedMap.set(key, normalizedRemote);
+              }
+            }
+          }
+
+          // Preserve any local-only users not yet in remoteUsers
+          for (const [lKey, lu] of localMap.entries()) {
+            if (!mergedMap.has(lKey)) {
+              mergedMap.set(lKey, lu);
             }
           }
 
@@ -1036,17 +1151,20 @@ const API = {
           }
 
           const mergedUsers = Array.from(mergedMap.values());
-          localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(mergedUsers));
+          safeSetLocalStorage(STORAGE_KEYS.USERS, JSON.stringify(mergedUsers));
 
           // Also refresh STORAGE_KEYS.CURRENT_USER if logged-in user exists in Firestore
           try {
             const curRaw = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
             if (curRaw) {
               const cur = JSON.parse(curRaw);
-              const curKey = strip(cur && (cur.username || cur.id || cur.id_number));
-              if (curKey && mergedMap.has(curKey)) {
+              let curKey = strip(cur && (cur.username || cur.id || cur.id_number));
+              if (curKey === '099999999' && mergedMap.has('רונן') && !(this._savingUserIds && this._savingUserIds.has('רונן'))) {
+                curKey = 'רונן';
+              }
+              if (curKey && mergedMap.has(curKey) && !(this._savingUserIds && this._savingUserIds.has(curKey))) {
                 const updatedCur = { ...cur, ...mergedMap.get(curKey) };
-                localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(updatedCur));
+                safeSetLocalStorage(STORAGE_KEYS.CURRENT_USER, JSON.stringify(updatedCur));
               }
             }
           } catch (e) {}
@@ -1068,57 +1186,141 @@ const API = {
         const data = await res.json();
         if (data && data.success && Array.isArray(data.reports)) {
           const remoteReports = data.reports;
+          const deletedReportIds = new Set(
+            Array.isArray(data.deletedReportIds) ? data.deletedReportIds.map(id => String(id)) : []
+          );
+          const deletingIds = this._deletingReportIds || new Set();
           const localReports = this.getReports();
+          const strip = (s) => String(s || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '').trim();
 
-          // 1. Auto-upload any local reports created in this browser that are not yet in Firestore
+          // 1. Auto-upload ONLY genuinely new/unsynced local reports (_localPendingSync === true)
+          //    that are NOT already in Firestore, NOT deleted on the server, and NOT currently being deleted.
+          //    Previously synced reports absent from Firestore were deleted remotely and MUST NOT be re-uploaded!
           const remoteIds = new Set(remoteReports.map(r => String(r.id || '')));
+          const remotePeriodKeys = new Set(
+            remoteReports.map(r => `${strip(r.teacherId)}_${Number(r.year)}_${Number(r.month)}`)
+          );
           const unsyncedToRemote = localReports.filter(r => {
-            const rid = String(r.id || '');
-            return rid && !remoteIds.has(rid);
+            const rid = String(r && r.id || '');
+            if (!rid || remoteIds.has(rid) || deletedReportIds.has(rid) || deletingIds.has(rid)) return false;
+            if (!r._localPendingSync) return false;
+            const periodKey = `${strip(r.teacherId)}_${Number(r.year)}_${Number(r.month)}`;
+            if (r.status === 'draft' && remotePeriodKeys.has(periodKey)) {
+              return false;
+            }
+            return true;
           });
 
+          const uploadedIds = new Set();
           if (unsyncedToRemote.length > 0) {
-            console.log(`Uploading ${unsyncedToRemote.length} local reports to Cloud Firestore...`);
-            await fetch('/api/reports/batch', {
+            console.log(`Uploading ${unsyncedToRemote.length} pending local reports to Cloud Firestore...`);
+            const batchPayload = unsyncedToRemote.map(r => {
+              const clean = { ...r };
+              delete clean._localPendingSync;
+              return clean;
+            });
+            const batchRes = await fetch('/api/reports/batch', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ reports: unsyncedToRemote })
-            }).catch(e => console.warn('Batch upload reports to Firestore failed:', e));
+              body: JSON.stringify({ reports: batchPayload })
+            }).catch(e => {
+              console.warn('Batch upload reports to Firestore failed:', e);
+              return null;
+            });
+            if (batchRes && batchRes.ok) {
+              unsyncedToRemote.forEach(r => uploadedIds.add(String(r.id)));
+            }
           }
 
-          // 2. Merge remote reports into local storage (remote Firestore is master, preserving local attachments if newer)
-          const mergedMap = new Map();
+          // 2. Build authoritative report map from Firestore (so remotely deleted reports are removed locally)
+          const localById = new Map();
           for (const r of localReports) {
-            if (r && r.id) mergedMap.set(String(r.id), r);
+            if (r && r.id) {
+              localById.set(String(r.id), r);
+            }
           }
+
+          const submittedOrApprovedStatuses = new Set([
+            'pending_principal',
+            'pending_supervisor',
+            'supervisor_edited',
+            'pending_admin',
+            'approved_paid',
+            'supervisor_approved',
+            'approved_for_payment'
+          ]);
+          const getEffectiveTimestamp = (rep) => {
+            if (!rep) return 0;
+            const candidates = [
+              rep.updatedAt,
+              rep.adminApprovedAt,
+              rep.supervisorApprovedAt,
+              rep.principalApprovedAt,
+              rep.submittedAt
+            ];
+            let maxMs = 0;
+            for (const ts of candidates) {
+              if (!ts) continue;
+              const ms = new Date(ts).getTime();
+              if (!isNaN(ms) && ms > maxMs) maxMs = ms;
+            }
+            return maxMs;
+          };
+
+          const mergedMap = new Map();
           for (const r of remoteReports) {
             if (r && r.id) {
               const key = String(r.id);
-              const existingLocal = mergedMap.get(key) || {};
-              const merged = { ...existingLocal, ...r };
+              if (deletedReportIds.has(key) || deletingIds.has(key)) continue;
+              const existingLocal = localById.get(key) || {};
+              const localTime = getEffectiveTimestamp(existingLocal);
+              const remoteTime = getEffectiveTimestamp(r);
+              const localIsDraft = String(existingLocal.status || '').toLowerCase() === 'draft';
+              const remoteIsSubmittedOrApproved = submittedOrApprovedStatuses.has(String(r.status || ''));
+
+              let merged;
+              if (localIsDraft && remoteIsSubmittedOrApproved) {
+                // Never allow a stale local draft to overwrite an already submitted/approved remote report
+                merged = { ...existingLocal, ...r };
+              } else if (localTime > 0 && remoteTime > 0 && localTime > remoteTime) {
+                merged = { ...r, ...existingLocal };
+              } else {
+                merged = { ...existingLocal, ...r };
+              }
+              delete merged._localPendingSync;
+
               if (
-                (!Array.isArray(r.attachments) || r.attachments.length === 0) &&
+                (!Array.isArray(merged.attachments) || merged.attachments.length === 0) &&
                 Array.isArray(existingLocal.attachments) &&
                 existingLocal.attachments.length > 0 &&
                 existingLocal.updatedAt &&
-                (!r.updatedAt || new Date(existingLocal.updatedAt).getTime() >= new Date(r.updatedAt).getTime())
+                (!r.updatedAt || localTime >= remoteTime)
               ) {
                 merged.attachments = existingLocal.attachments;
               }
               mergedMap.set(key, merged);
             }
           }
+
+          // Keep only genuinely pending local-only reports (not deleted remotely)
+          for (const r of unsyncedToRemote) {
+            const rid = String(r.id);
+            if (!mergedMap.has(rid)) {
+              const kept = { ...r };
+              if (uploadedIds.has(rid)) {
+                delete kept._localPendingSync;
+              }
+              mergedMap.set(rid, kept);
+            }
+          }
+
           const mergedReports = Array.from(mergedMap.values()).sort((a, b) => {
             const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
             const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
             return timeB - timeA;
           });
 
-          try {
-            localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(mergedReports));
-          } catch (e) {
-            console.warn('localStorage quota warning on sync:', e);
-          }
+          safeSetLocalStorage(STORAGE_KEYS.REPORTS, JSON.stringify(mergedReports));
           return mergedReports;
         }
       }
@@ -1129,27 +1331,149 @@ const API = {
   },
 
   getUsers() {
- initStorage();
- return JSON.parse(localStorage.getItem(STORAGE_KEYS.USERS) || '[]');
- },
+    initStorage();
+    return JSON.parse(localStorage.getItem(STORAGE_KEYS.USERS) || '[]');
+  },
 
- getUserById(id) {
- if (!id) return null;
- const cleanTarget = stripInvisibleChars(String(id));
- const users = this.getUsers();
- return users.find(u => {
- if (!u) return false;
- const uid = stripInvisibleChars(String(u.id || ''));
- const uname = stripInvisibleChars(String(u.username || ''));
- const idnum = stripInvisibleChars(String(u.id_number || ''));
- return uid === cleanTarget || uname === cleanTarget || idnum === cleanTarget;
- }) || null;
- },
+  getUserById(id) {
+    if (!id) return null;
+    const cleanTarget = stripInvisibleChars(String(id));
+    const users = this.getUsers();
+    return users.find(u => {
+      if (!u) return false;
+      const uid = stripInvisibleChars(String(u.id || ''));
+      const uname = stripInvisibleChars(String(u.username || ''));
+      const idnum = stripInvisibleChars(String(u.id_number || ''));
+      return uid === cleanTarget || uname === cleanTarget || idnum === cleanTarget;
+    }) || null;
+  },
 
- getUserByToken(token) {
- const users = this.getUsers();
- return users.find(u => u.token === token || u.principalToken === token) || null;
- },
+  getUserByToken(token) {
+    const users = this.getUsers();
+    return users.find(u => u.token === token || u.principalToken === token) || null;
+  },
+
+  /**
+   * Synchronize a report's daily fixedHours, isFieldDay, and default scheduleNotes with the teacher's profile schedule,
+   * and recalculate totalFixedHours and totalPayableHours.
+   */
+  applyTeacherScheduleToReport(report, teacher, prevTeacher = null) {
+    if (!report || !Array.isArray(report.daysData) || !teacher) return false;
+
+    const sched = (teacher.weeklySchedule && typeof teacher.weeklySchedule === 'object')
+      ? teacher.weeklySchedule
+      : { 0: 6, 1: 6, 2: 8, 3: 6, 4: 8, 5: 0 };
+    const fDays = Array.isArray(teacher.fieldDays) ? teacher.fieldDays.map(Number) : [2, 4];
+    const notes = (teacher.scheduleNotes && typeof teacher.scheduleNotes === 'object') ? teacher.scheduleNotes : null;
+    const prevNotes = (prevTeacher && prevTeacher.scheduleNotes && typeof prevTeacher.scheduleNotes === 'object')
+      ? prevTeacher.scheduleNotes
+      : null;
+
+    const defaultSystemNotes = new Set([
+      '',
+      'שעות הוראה בכיתה',
+      "יציאה לסיורי שדה שכבת ט'",
+      "יציאה לסיורי שדה שכבת י'",
+      'יום חופשי / ללא הוראה'
+    ]);
+
+    let changed = false;
+    let totalFixed = 0;
+    let totalAbsence = 0;
+    let totalOvertime = 0;
+
+    report.daysData.forEach(d => {
+      const dow = d.dayOfWeek !== undefined && d.dayOfWeek !== null
+        ? Number(d.dayOfWeek)
+        : (d.dateStr ? new Date(d.dateStr).getDay() : null);
+
+      if (dow !== null && !isNaN(dow) && dow !== 6) {
+        const rawFixed = sched[dow] !== undefined ? sched[dow] : sched[String(dow)];
+        const newFixed = (rawFixed !== undefined && rawFixed !== null && rawFixed !== '') ? (parseFloat(rawFixed) || 0) : 0;
+        const newIsFieldDay = fDays.includes(dow);
+
+        if (Number(d.fixedHours || 0) !== newFixed) {
+          d.fixedHours = newFixed;
+          changed = true;
+        }
+        if (Boolean(d.isFieldDay) !== newIsFieldDay) {
+          d.isFieldDay = newIsFieldDay;
+          changed = true;
+        }
+
+        if (notes) {
+          const rawNote = notes[dow] !== undefined ? notes[dow] : notes[String(dow)];
+          if (rawNote !== undefined) {
+            const newNote = String(rawNote || '').trim();
+            const oldNote = prevNotes
+              ? String(prevNotes[dow] !== undefined ? prevNotes[dow] : (prevNotes[String(dow)] || '')).trim()
+              : '';
+            const curDesc = String(d.description || '').trim();
+            if (curDesc === '' || defaultSystemNotes.has(curDesc) || (oldNote && curDesc === oldNote)) {
+              if (curDesc !== newNote) {
+                d.description = newNote;
+                changed = true;
+              }
+            }
+          }
+        }
+      }
+
+      totalFixed += parseFloat(d.fixedHours || 0);
+      totalAbsence += parseFloat(d.absenceHours || 0);
+      totalOvertime += parseFloat(d.overtimeHours || 0);
+    });
+
+    const newPayable = Math.max(0, totalFixed - totalAbsence + totalOvertime);
+    if (
+      Number(report.totalFixedHours || 0) !== totalFixed ||
+      Number(report.totalAbsenceHours || 0) !== totalAbsence ||
+      Number(report.totalOvertimeHours || 0) !== totalOvertime ||
+      Number(report.totalPayableHours || 0) !== newPayable
+    ) {
+      changed = true;
+    }
+
+    report.totalFixedHours = totalFixed;
+    report.totalAbsenceHours = totalAbsence;
+    report.totalOvertimeHours = totalOvertime;
+    report.totalPayableHours = newPayable;
+
+    return changed;
+  },
+
+  /**
+   * Select the primary report for a given month when duplicates exist (preferring non-draft and most recently updated).
+   */
+  pickPrimaryMonthlyReport(reportsList) {
+    if (!Array.isArray(reportsList) || reportsList.length === 0) return null;
+    if (reportsList.length === 1) return reportsList[0];
+
+    const statusPriority = {
+      approved_paid: 7,
+      supervisor_approved: 6,
+      supervisor_edited: 5,
+      pending_admin: 5,
+      pending_supervisor: 4,
+      pending_principal: 3,
+      returned: 2,
+      draft: 1
+    };
+
+    return [...reportsList].sort((a, b) => {
+      const pA = statusPriority[a && a.status] || 0;
+      const pB = statusPriority[b && b.status] || 0;
+      if (pA !== pB) return pB - pA;
+
+      const actA = (parseFloat(a && a.totalOvertimeHours) || 0) + (parseFloat(a && a.totalAbsenceHours) || 0);
+      const actB = (parseFloat(b && b.totalOvertimeHours) || 0) + (parseFloat(b && b.totalAbsenceHours) || 0);
+      if (actA !== actB) return actB - actA;
+
+      const tA = (a && (a.updatedAt || a.createdAt)) ? new Date(a.updatedAt || a.createdAt).getTime() : 0;
+      const tB = (b && (b.updatedAt || b.createdAt)) ? new Date(b.updatedAt || b.createdAt).getTime() : 0;
+      return tB - tA;
+    })[0];
+  },
 
   saveUser(user) {
     const stripBidi = (s) => String(s || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '').trim();
@@ -1164,46 +1488,162 @@ const API = {
     user.id = targetId;
     user.username = targetId;
     user.id_number = targetId;
+    user.updatedAt = new Date().toISOString();
 
     const idx = users.findIndex(u => stripBidi(u.id) === targetId || (u.id_number && stripBidi(u.id_number) === targetId));
+    const prevUser = idx >= 0 ? JSON.parse(JSON.stringify(users[idx])) : null;
+    const prevVer = Number(prevUser && prevUser.profileVersion) || 0;
+    const incomingVer = Number(user.profileVersion) || 0;
+    user.profileVersion = incomingVer > prevVer ? incomingVer : prevVer + 1;
+
     if (idx >= 0) {
       users[idx] = { ...users[idx], ...user };
     } else {
       users.push(user);
     }
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+    const savedUserObj = users[idx >= 0 ? idx : users.length - 1];
+    safeSetLocalStorage(STORAGE_KEYS.USERS, JSON.stringify(users));
 
-    // Cascade updated principal / school info to active reports for this teacher
+    // Also keep CURRENT_USER in sync if this is the active logged-in user
+    try {
+      const curRaw = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
+      if (curRaw) {
+        const cur = JSON.parse(curRaw);
+        const curKey = stripBidi(cur && (cur.username || cur.id || cur.id_number));
+        if (curKey && curKey === targetId) {
+          safeSetLocalStorage(STORAGE_KEYS.CURRENT_USER, JSON.stringify({ ...cur, ...savedUserObj }));
+        }
+      }
+    } catch (e) {}
+
+    // Cascade updated principal / school info AND weeklySchedule / fieldDays to active reports for this teacher
+    const cascadedReportsToSync = [];
     try {
       const reports = JSON.parse(localStorage.getItem(STORAGE_KEYS.REPORTS) || '[]');
       let reportsChanged = false;
       reports.forEach(r => {
         if (stripBidi(r.teacherId) === targetId && (r.status === 'draft' || r.status === 'returned' || r.status === 'pending_principal')) {
-          if (user.principalName && user.principalName !== 'מנהל/ת מוסד') r.principalName = user.principalName;
-          if (user.principalEmail && !this.isPlaceholderPrincipalEmail(user.principalEmail)) r.principalEmail = user.principalEmail;
-          if (user.schoolName) r.schoolName = user.schoolName;
-          if (user.schoolCode) r.schoolCode = user.schoolCode;
-          if (user.district) r.district = user.district;
-          if (user.municipality) r.municipality = user.municipality;
-          if (user.supervisorName) r.supervisorName = user.supervisorName;
-          if (user.supervisorId) r.supervisorId = user.supervisorId;
-          reportsChanged = true;
+          let thisReportChanged = false;
+          if (user.principalName && user.principalName !== 'מנהל/ת מוסד' && r.principalName !== user.principalName) {
+            r.principalName = user.principalName;
+            thisReportChanged = true;
+          }
+          if (user.principalEmail && !this.isPlaceholderPrincipalEmail(user.principalEmail) && r.principalEmail !== user.principalEmail) {
+            r.principalEmail = user.principalEmail;
+            thisReportChanged = true;
+          }
+          if (user.schoolName && r.schoolName !== user.schoolName) {
+            r.schoolName = user.schoolName;
+            thisReportChanged = true;
+          }
+          if (user.schoolCode && r.schoolCode !== user.schoolCode) {
+            r.schoolCode = user.schoolCode;
+            thisReportChanged = true;
+          }
+          if (user.district && r.district !== user.district) {
+            r.district = user.district;
+            thisReportChanged = true;
+          }
+          if (user.municipality && r.municipality !== user.municipality) {
+            r.municipality = user.municipality;
+            thisReportChanged = true;
+          }
+          if (user.supervisorName && r.supervisorName !== user.supervisorName) {
+            r.supervisorName = user.supervisorName;
+            thisReportChanged = true;
+          }
+          if (user.supervisorId && r.supervisorId !== user.supervisorId) {
+            r.supervisorId = user.supervisorId;
+            thisReportChanged = true;
+          }
+          if (user.weeklySchedule || user.fieldDays || user.scheduleNotes) {
+            if (this.applyTeacherScheduleToReport(r, savedUserObj, prevUser)) {
+              thisReportChanged = true;
+            }
+          }
+          if (thisReportChanged) {
+            r.updatedAt = new Date().toISOString();
+            reportsChanged = true;
+            cascadedReportsToSync.push(r);
+          }
         }
       });
       if (reportsChanged) {
-        localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
+        safeSetLocalStorage(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
       }
     } catch (e) {}
 
     if (typeof fetch !== 'undefined' && targetId) {
-      fetch('/api/users/' + encodeURIComponent(targetId), {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(user)
-      }).catch(err => console.warn('Firestore user update warning:', err));
+      if (this._savingUserIds) this._savingUserIds.add(targetId);
+      const promises = [];
+      promises.push(
+        fetch('/api/users/' + encodeURIComponent(targetId), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(savedUserObj)
+        })
+          .then(res => (res && res.ok && typeof res.json === 'function') ? res.json() : null)
+          .then(data => {
+            if (data && data.success && data.user) {
+              const remoteSaved = { ...savedUserObj, ...data.user, id: targetId, username: targetId, id_number: targetId };
+              const latestUsers = this.getUsers();
+              const uIdx = latestUsers.findIndex(u => stripBidi(u.id) === targetId || (u.id_number && stripBidi(u.id_number) === targetId));
+              if (uIdx >= 0) {
+                latestUsers[uIdx] = { ...latestUsers[uIdx], ...remoteSaved };
+              } else {
+                latestUsers.push(remoteSaved);
+              }
+              safeSetLocalStorage(STORAGE_KEYS.USERS, JSON.stringify(latestUsers));
+              try {
+                const curRaw = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
+                if (curRaw) {
+                  const cur = JSON.parse(curRaw);
+                  const curKey = stripBidi(cur && (cur.username || cur.id || cur.id_number));
+                  if (curKey && curKey === targetId) {
+                    safeSetLocalStorage(STORAGE_KEYS.CURRENT_USER, JSON.stringify({ ...cur, ...remoteSaved }));
+                  }
+                }
+              } catch (e2) {}
+            }
+          })
+          .catch(err => console.warn('Firestore user update warning:', err))
+          .finally(() => {
+            if (this._savingUserIds) this._savingUserIds.delete(targetId);
+          })
+      );
+      cascadedReportsToSync.forEach(rep => {
+        if (rep && rep.id) {
+          promises.push(
+            fetch('/api/reports/' + encodeURIComponent(rep.id), {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(rep)
+            }).catch(err => console.warn('Firestore cascaded report update warning:', err))
+          );
+        }
+      });
+      this._lastSaveUserPromise = Promise.all(promises);
+    } else {
+      this._lastSaveUserPromise = Promise.resolve();
     }
 
-    return users[idx >= 0 ? idx : users.length - 1];
+    return savedUserObj;
+  },
+
+  async saveUserAsync(user) {
+    const saved = this.saveUser(user);
+    if (this._lastSaveUserPromise) {
+      try {
+        await Promise.race([
+          this._lastSaveUserPromise,
+          new Promise(resolve => setTimeout(resolve, 5000))
+        ]);
+      } catch (e) {
+        console.warn('saveUserAsync remote sync warning:', e);
+      }
+    }
+    const targetId = saved && (saved.username || saved.id || saved.id_number);
+    return (targetId && this.getUserById(targetId)) || saved;
   },
 
  // Reports
@@ -1297,6 +1737,13 @@ const API = {
         if (res.ok) {
           const data = await res.json();
           if (data && data.success && data.report) {
+            if (data.customToken && window.FirebaseAuthClient) {
+              try {
+                await window.FirebaseAuthClient.signInWithCustomToken(data.customToken);
+              } catch (authErr) {
+                console.warn('Principal Firebase Auth sign-in warning:', authErr);
+              }
+            }
             this.saveReportLocally(data.report);
             return data.report;
           }
@@ -1316,6 +1763,13 @@ const API = {
         if (res.ok) {
           const data = await res.json();
           if (data && data.success && data.report) {
+            if (data.customToken && window.FirebaseAuthClient) {
+              try {
+                await window.FirebaseAuthClient.signInWithCustomToken(data.customToken);
+              } catch (authErr) {
+                console.warn('Principal Firebase Auth sign-in warning:', authErr);
+              }
+            }
             this.saveReportLocally(data.report);
             return data.report;
           }
@@ -1425,10 +1879,18 @@ const API = {
       }
     }
 
-    // 2. If server URL or attachment ID is present, open /api/upload/:id
+    // 2. If server URL or attachment ID is present, open /api/upload/:id with Firebase Auth token
     const targetUrl = att.url || (att.id ? `/api/upload/${encodeURIComponent(att.id)}` : '');
     if (targetUrl) {
-      window.open(targetUrl, '_blank');
+      if (window.FirebaseAuthClient && targetUrl.startsWith('/api/upload/')) {
+        window.FirebaseAuthClient.getIdToken(false).then((tok) => {
+          const sep = targetUrl.includes('?') ? '&' : '?';
+          const authedUrl = tok ? `${targetUrl}${sep}authToken=${encodeURIComponent(tok)}` : targetUrl;
+          window.open(authedUrl, '_blank');
+        }).catch(() => window.open(targetUrl, '_blank'));
+      } else {
+        window.open(targetUrl, '_blank');
+      }
       return;
     }
 
@@ -1450,8 +1912,16 @@ const API = {
 
  if (reportData.daysData && Array.isArray(reportData.daysData)) {
  reportData.daysData.forEach(d => {
+ const isSupOtEdited = d.supervisorEditedOvertime !== undefined
+   ? Boolean(d.supervisorEditedOvertime)
+   : (Boolean(d.supervisorEdited) && !d.supervisorEditedDescription);
  const hasTwoReasons = Boolean((d.overtimeReason1 || '').trim() && (d.overtimeReason2 || '').trim());
- if (hasTwoReasons) {
+ if (isSupOtEdited) {
+   const editedOt = Math.round(parseFloat(d.overtimeHours || 0));
+   d.overtimeHours = editedOt;
+   d.overtimeHours1 = editedOt;
+   d.overtimeHours2 = 0;
+ } else if (hasTwoReasons) {
    const h1 = Math.round(parseFloat(d.overtimeHours1 || 0));
    const h2 = Math.round(parseFloat(d.overtimeHours2 || 0));
    d.overtimeHours1 = h1;
@@ -1481,7 +1951,24 @@ const API = {
 
  const idx = reports.findIndex(r => r.id === reportData.id);
  if (idx >= 0) {
- reports[idx] = { ...reports[idx], ...reportData, updatedAt: new Date().toISOString() };
+ const existing = reports[idx];
+ const protectedStatuses = new Set([
+   'pending_principal',
+   'pending_supervisor',
+   'supervisor_edited',
+   'pending_admin',
+   'approved_paid',
+   'supervisor_approved',
+   'approved_for_payment'
+ ]);
+ if (
+   existing &&
+   protectedStatuses.has(String(existing.status || '')) &&
+   String(reportData.status || '').toLowerCase() === 'draft'
+ ) {
+   return existing;
+ }
+ reports[idx] = { ...existing, ...reportData, updatedAt: new Date().toISOString() };
  report = reports[idx];
  } else {
  const newId = reportData.id || `REP-${reportData.year}-${String(reportData.month).padStart(2, '0')}-${Date.now().toString().slice(-4)}`;
@@ -1499,18 +1986,47 @@ const API = {
  reports.unshift(report);
  }
 
+  if (!options.skipRemote) {
+    report._localPendingSync = true;
+  }
   this.saveReportLocally(report);
 
   if (!options.skipRemote && typeof fetch !== 'undefined' && report && report.id) {
-    fetch('/api/reports/' + encodeURIComponent(report.id), {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(report)
-    })
-      .then(res => res.ok ? res.json() : null)
+    const payload = JSON.parse(JSON.stringify(report));
+    delete payload._localPendingSync;
+    const reportId = String(report.id);
+    this._reportSaveQueue = this._reportSaveQueue || {};
+    const prevChain = this._reportSaveQueue[reportId] || Promise.resolve();
+    this._reportSaveQueue[reportId] = prevChain
+      .catch(() => {})
+      .then(() => fetch('/api/reports/' + encodeURIComponent(reportId), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }))
+      .then(res => {
+        if (res.status === 410) {
+          // Report was deleted on the server — purge it from local cache
+          try {
+            const cached = JSON.parse(localStorage.getItem(STORAGE_KEYS.REPORTS) || '[]');
+            const filtered = cached.filter(r => r && r.id !== reportId);
+            safeSetLocalStorage(STORAGE_KEYS.REPORTS, JSON.stringify(filtered));
+          } catch (e) {}
+          return null;
+        }
+        return res.ok ? res.json() : null;
+      })
       .then(data => {
         if (data && data.report) {
-          this.saveReportLocally(data.report);
+          // Only overwrite local cache if no newer local write happened after this payload
+          const latestLocal = this.getReportById(reportId);
+          const latestLocalTime = latestLocal && latestLocal.updatedAt ? new Date(latestLocal.updatedAt).getTime() : 0;
+          const payloadTime = payload.updatedAt ? new Date(payload.updatedAt).getTime() : 0;
+          if (!latestLocal || latestLocalTime <= payloadTime) {
+            const syncedReport = { ...data.report };
+            delete syncedReport._localPendingSync;
+            this.saveReportLocally(syncedReport);
+          }
         }
       })
       .catch(err => console.warn('Firestore report write-through warning:', err));
@@ -1659,13 +2175,17 @@ ${reviewUrl}
    if (!report.principalToken) report.principalToken = effUser.principalToken || (effUser.schoolCode ? 'PRINCIPAL_TOKEN_' + effUser.schoolCode : 'PRINCIPAL_TOKEN_SCHOOL');
  }
 
- report.status = 'pending_principal';
+ const returnToSupervisorDirectly = isReturnedBySupervisor(report);
+ report.status = returnToSupervisorDirectly ? 'pending_supervisor' : 'pending_principal';
+ report.returnedByRole = null;
  report.submittedAt = new Date().toISOString();
  report.auditHistory = report.auditHistory || [];
  report.auditHistory.push({
  date: formatDateTime(new Date()),
  user: `${effUser ? effUser.name : 'מורה'} (מורה)`,
- action: 'הגשת הדוח לאישור מנהל/ת בית הספר'
+ action: returnToSupervisorDirectly
+   ? 'הגשת דוח מתוקן ישירות לאישור המנחה המחוזי (ללא צורך באישור מנהל/ת מחדש)'
+   : 'הגשת הדוח לאישור מנהל/ת בית הספר'
  });
 
  return this.saveReport(report);
@@ -1708,7 +2228,9 @@ ${reviewUrl}
    if (!alreadySupervisorApproved) {
      report.status = 'pending_supervisor';
    }
-   report.principalApprovedAt = new Date().toISOString();
+   const nowIso = new Date().toISOString();
+   report.principalApprovedAt = nowIso;
+   report.updatedAt = nowIso;
    report.principalRemarks = remarks;
    report.auditHistory = report.auditHistory || [];
    report.auditHistory.push({
@@ -1745,6 +2267,7 @@ ${reviewUrl}
  if (!report) throw new Error('דוח לא נמצא');
 
  report.status = 'returned';
+ report.returnedByRole = 'principal';
  report.principalRemarks = remarks;
  report.signatureId = null; // Reset signature on return per PRD!
  report.auditHistory = report.auditHistory || [];
@@ -1765,6 +2288,8 @@ ${reviewUrl}
    if (!report) throw new Error('דוח לא נמצא');
 
    report.status = 'returned';
+   report.returnedByRole = 'principal';
+   report.updatedAt = new Date().toISOString();
    report.principalRemarks = remarks;
    report.signatureId = null;
    report.auditHistory = report.auditHistory || [];
@@ -1876,14 +2401,41 @@ ${reviewUrl}
     return base;
   },
 
+  saveSupervisorEdits(reportId, supervisorUser, editedDays, remarks = undefined) {
+    const report = this.getReportById(reportId);
+    if (!report) throw new Error('דוח לא נמצא');
+    if (isReportAdminApproved(report)) {
+      throw new Error('לא ניתן לערוך דוח שכבר אושר על ידי הממונה. הדוח פתוח לצפייה בלבד.');
+    }
+
+    if (Array.isArray(editedDays)) {
+      report.daysData = JSON.parse(JSON.stringify(editedDays));
+    }
+    if (remarks !== undefined) {
+      report.supervisorRemarks = remarks;
+    }
+
+    return this.saveReport(report);
+  },
+
   supervisorApprove(reportId, supervisorUser, remarks = '', editedDays = null) {
     const report = this.getReportById(reportId);
     if (!report) throw new Error('דוח לא נמצא');
+    if (String(report.status || '').toLowerCase() === 'draft') {
+      throw new Error('לא ניתן לאשר דוח שנמצא במצב טיוטה. הדוח חייב להישלח על ידי המורה תחילה.');
+    }
+    if (isReportAdminApproved(report)) {
+      throw new Error('לא ניתן לערוך או לאשר דוח שכבר אושר על ידי הממונה. הדוח פתוח לצפייה בלבד.');
+    }
 
     let hasEdits = false;
+    let hasOvertimeEdits = false;
+    let hasDescriptionEdits = false;
     if (editedDays && Array.isArray(editedDays)) {
       report.daysData = editedDays;
-      hasEdits = editedDays.some(d => d.supervisorEdited);
+      hasOvertimeEdits = editedDays.some(d => d.supervisorEditedOvertime !== undefined ? Boolean(d.supervisorEditedOvertime) : (Boolean(d.supervisorEdited) && !d.supervisorEditedDescription));
+      hasDescriptionEdits = editedDays.some(d => Boolean(d.supervisorEditedDescription));
+      hasEdits = hasOvertimeEdits || hasDescriptionEdits || editedDays.some(d => d.supervisorEdited);
     }
 
     const teacher = report.teacherId ? this.getUserById(report.teacherId) : null;
@@ -1906,6 +2458,13 @@ ${reviewUrl}
       : '';
     const adminTargetDesc = `ממונה מחוז ${targetDistrict}${adminShortName ? ' (' + adminShortName + ')' : ''}`;
 
+    let editActionLabel = 'עריכת שעות ישירה';
+    if (hasOvertimeEdits && hasDescriptionEdits) {
+      editActionLabel = 'עריכה ישירה של שעות ותיאור פעילות';
+    } else if (hasDescriptionEdits && !hasOvertimeEdits) {
+      editActionLabel = 'עריכת תיאור פעילות ישירה';
+    }
+
     report.status = hasEdits ? 'supervisor_edited' : 'pending_admin';
     report.supervisorApprovedAt = new Date().toISOString();
     report.supervisorRemarks = remarks;
@@ -1914,7 +2473,7 @@ ${reviewUrl}
       date: formatDateTime(new Date()),
       user: `${(supervisorUser && supervisorUser.name) || 'מנחה'} (מנחה מחוזי)`,
       action: hasEdits
-        ? `אישור עם עריכת שעות ישירה והעברה ל${adminTargetDesc}: "${remarks || 'בוצעו תיקונים'}"`
+        ? `אישור עם ${editActionLabel} והעברה ל${adminTargetDesc}: "${remarks || 'בוצעו תיקונים'}"`
         : `אישור מנחה והעברה ל${adminTargetDesc}` + (remarks ? `: "${remarks}"` : '')
     });
 
@@ -1924,8 +2483,12 @@ ${reviewUrl}
   supervisorReturnToTeacher(reportId, supervisorUser, remarks) {
     const report = this.getReportById(reportId);
     if (!report) throw new Error('דוח לא נמצא');
+    if (isReportAdminApproved(report)) {
+      throw new Error('לא ניתן להחזיר לתיקון דוח שכבר אושר על ידי הממונה. הדוח פתוח לצפייה בלבד.');
+    }
 
     report.status = 'returned';
+    report.returnedByRole = 'supervisor';
     report.supervisorRemarks = remarks;
     report.signatureId = null; // Reset signatures
     report.auditHistory = report.auditHistory || [];
@@ -1941,6 +2504,9 @@ ${reviewUrl}
   adminFinalApprove(reportId, adminUser) {
     const report = this.getReportById(reportId);
     if (!report) throw new Error('דוח לא נמצא');
+    if (String(report.status || '').toLowerCase() === 'draft') {
+      throw new Error('לא ניתן לאשר דוח שנמצא במצב טיוטה. הדוח חייב להישלח על ידי המורה תחילה.');
+    }
 
     const randomSigNum = Math.floor(100000 + Math.random() * 900000);
     const sigId = `SIG-${report.year}-${String(report.month).padStart(2, '0')}-${randomSigNum}`;
@@ -1964,6 +2530,42 @@ ${reviewUrl}
     return this.saveReport(report);
   },
 
+  adminBulkFinalApprove(reportIds, adminUser) {
+    if (!Array.isArray(reportIds) || reportIds.length === 0) {
+      return { approved: [], skipped: [], errors: [] };
+    }
+
+    const uniqueIds = Array.from(new Set(reportIds.map(id => String(id || '').trim()).filter(Boolean)));
+    const approved = [];
+    const skipped = [];
+    const errors = [];
+
+    uniqueIds.forEach(reportId => {
+      const report = this.getReportById(reportId);
+      if (!report) {
+        skipped.push({ id: reportId, reason: 'דוח לא נמצא' });
+        return;
+      }
+      if (report.status === 'approved_paid' || !!report.signatureId) {
+        skipped.push({ id: reportId, reason: 'הדוח כבר אושר ונחתם לתשלום' });
+        return;
+      }
+      if (String(report.status || '').toLowerCase() === 'draft') {
+        skipped.push({ id: reportId, reason: 'לא ניתן לאשר דוח במצב טיוטה' });
+        return;
+      }
+
+      try {
+        const saved = this.adminFinalApprove(reportId, adminUser);
+        approved.push(saved);
+      } catch (err) {
+        errors.push({ id: reportId, reason: err.message || 'שגיאה באישור הדוח' });
+      }
+    });
+
+    return { approved, skipped, errors };
+  },
+
   adminReturnForEdits(reportId, adminUser, targetRole, remarks) {
     const report = this.getReportById(reportId);
     if (!report) throw new Error('דוח לא נמצא');
@@ -1973,6 +2575,7 @@ ${reviewUrl}
     const adminName = (districtAdmin && (districtAdmin.name || districtAdmin.full_name)) || `ממונה מחוז ${targetDistrict}`;
 
     report.status = targetRole === 'supervisor' ? 'pending_supervisor' : 'returned';
+    report.returnedByRole = targetRole === 'supervisor' ? null : 'admin';
     report.adminRemarks = remarks;
     report.signatureId = null;
     report.auditHistory = report.auditHistory || [];
@@ -1986,7 +2589,7 @@ ${reviewUrl}
   },
 
   saveUsers(users) {
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+    safeSetLocalStorage(STORAGE_KEYS.USERS, JSON.stringify(users));
   },
 
   getSupervisors(district = null) {
@@ -2331,10 +2934,17 @@ ${reviewUrl}
     localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
 
     if (typeof fetch !== 'undefined' && reportId) {
+      if (!this._deletingReportIds) this._deletingReportIds = new Set();
+      const delKey = String(reportId);
+      this._deletingReportIds.add(delKey);
       const userRole = performedByUser && performedByUser.role ? performedByUser.role : '';
       fetch('/api/reports/' + encodeURIComponent(reportId) + (userRole ? `?role=${encodeURIComponent(userRole)}` : ''), {
         method: 'DELETE'
-      }).catch(err => console.warn('Firestore delete report warning:', err));
+      })
+        .catch(err => console.warn('Firestore delete report warning:', err))
+        .finally(() => {
+          if (this._deletingReportIds) this._deletingReportIds.delete(delKey);
+        });
     }
 
     const roleName = performedByUser ? (performedByUser.role === 'teacher' ? 'מורה' : performedByUser.role === 'site_admin' ? 'מנהל אתר' : 'משתמש') : 'משתמש';
@@ -2448,8 +3058,13 @@ ${reviewUrl}
 
     // Determine password and phone separately and independently
     let newPassword = current.password || current.phone || '';
+    let passwordWasChanged = Boolean(current.passwordChanged);
     if (updateData.password !== undefined && updateData.password !== null && String(updateData.password).trim() !== '') {
-      newPassword = stripInvisibleChars(String(updateData.password));
+      const candidatePass = stripInvisibleChars(String(updateData.password));
+      if (candidatePass !== String(current.password || current.phone || '')) {
+        passwordWasChanged = true;
+      }
+      newPassword = candidatePass;
     }
 
     let newPhone = current.phone || '';
@@ -2465,6 +3080,9 @@ ${reviewUrl}
       }
     }
 
+    const nowIso = new Date().toISOString();
+    const nextVersion = (Number(current.profileVersion) || 0) + 1;
+
     const updatedUser = {
       ...current,
       id: newId,
@@ -2474,6 +3092,7 @@ ${reviewUrl}
       name: newFullName,
       full_name: newFullName,
       password: newPassword,
+      passwordChanged: passwordWasChanged,
       phone: newPhone,
       email: updateData.email !== undefined ? updateData.email.trim() : (current.email || ''),
       district: resolvedDistrict || 'מרכז',
@@ -2482,7 +3101,9 @@ ${reviewUrl}
       municipality: updateData.municipality !== undefined ? updateData.municipality.trim() : current.municipality,
       supervisorId: supervisorId,
       supervisorName: supervisorName,
-      jobScope: updateData.jobScope !== undefined ? Number(updateData.jobScope) : (current.jobScope || 100)
+      jobScope: updateData.jobScope !== undefined ? Number(updateData.jobScope) : (current.jobScope || 100),
+      updatedAt: nowIso,
+      profileVersion: nextVersion
     };
 
     users[userIndex] = updatedUser;
@@ -2564,6 +3185,170 @@ ${reviewUrl}
     return updatedUser;
   },
 
+  async changeUserPassword(userId, newPassword, performedByUser = null) {
+    initStorage();
+    const cleanTarget = stripInvisibleChars(String(userId || ''));
+    const cleanPassword = stripInvisibleChars(String(newPassword || ''));
+    if (!cleanTarget) {
+      throw new Error('לא נמצא מזהה משתמש');
+    }
+    if (!cleanPassword) {
+      throw new Error('נא להזין סיסמה חדשה');
+    }
+
+    const users = this.getUsers();
+    const matchFn = (u) => {
+      if (!u) return false;
+      const uid = stripInvisibleChars(String(u.id || ''));
+      const uname = stripInvisibleChars(String(u.username || ''));
+      const idnum = stripInvisibleChars(String(u.id_number || ''));
+      return uid === cleanTarget || uname === cleanTarget || idnum === cleanTarget;
+    };
+
+    const userIndex = users.findIndex(matchFn);
+    const activeUser = (typeof Auth !== 'undefined' && Auth.getCurrentUser) ? Auth.getCurrentUser() : null;
+    const baseUser = userIndex >= 0 ? users[userIndex] : (performedByUser || activeUser || { id: cleanTarget, username: cleanTarget });
+    const resolvedId = stripInvisibleChars(String(baseUser.username || baseUser.id || baseUser.id_number || cleanTarget));
+    const nowIso = new Date().toISOString();
+    const nextVersion = (Number(baseUser.profileVersion) || 0) + 1;
+
+    const updatedUser = {
+      ...baseUser,
+      id: resolvedId,
+      username: resolvedId,
+      id_number: resolvedId,
+      password: cleanPassword,
+      passwordChanged: true,
+      updatedAt: nowIso,
+      profileVersion: nextVersion
+    };
+
+    if (userIndex >= 0) {
+      users[userIndex] = updatedUser;
+    } else {
+      users.push(updatedUser);
+    }
+
+    // If changing password for seed admin 099999999 or רונן, keep both synchronized in local cache
+    if (resolvedId === '099999999' || resolvedId === 'רונן') {
+      const aliasId = resolvedId === '099999999' ? 'רונן' : '099999999';
+      const aliasIdx = users.findIndex(u => u && (stripInvisibleChars(String(u.id || '')) === aliasId || stripInvisibleChars(String(u.username || '')) === aliasId));
+      if (aliasIdx >= 0) {
+        users[aliasIdx] = {
+          ...users[aliasIdx],
+          password: cleanPassword,
+          passwordChanged: true,
+          updatedAt: nowIso,
+          profileVersion: (Number(users[aliasIdx].profileVersion) || 0) + 1
+        };
+      }
+    }
+
+    this.saveUsers(users);
+
+    try {
+      if (typeof Auth !== 'undefined' && Auth.getCurrentUser) {
+        const loggedInUser = Auth.getCurrentUser();
+        if (loggedInUser) {
+          const loggedId = stripInvisibleChars(String(loggedInUser.username || loggedInUser.id || loggedInUser.id_number || ''));
+          if (loggedId === cleanTarget || loggedId === resolvedId) {
+            Auth.setCurrentUser({ ...loggedInUser, ...updatedUser });
+          }
+        }
+      }
+    } catch (e) {}
+
+    // Audit Log
+    const audit = JSON.parse(localStorage.getItem(STORAGE_KEYS.AUDIT_LOGS) || '[]');
+    const roleLabels = { teacher: 'מורה', supervisor: 'מנחה מחוזי', admin: 'ממונה מחוזי', site_admin: 'מנהל אתר', principal: 'מנהל/ת' };
+    const roleLabel = roleLabels[updatedUser.role] || 'משתמש';
+    const actor = performedByUser || updatedUser;
+    audit.push({
+      date: formatDateTime(new Date()),
+      user: `${actor.name || actor.full_name || actor.id} (${roleLabels[actor.role] || roleLabel})`,
+      action: `שינוי סיסמת כניסה למערכת עבור ${updatedUser.name || updatedUser.full_name || resolvedId} (${roleLabel})`
+    });
+    safeSetLocalStorage(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(audit));
+
+    let finalUser = updatedUser;
+    if (typeof fetch !== 'undefined' && resolvedId) {
+      if (this._savingUserIds) this._savingUserIds.add(resolvedId);
+      try {
+        let savedOnServer = false;
+        try {
+          const res = await fetch('/api/auth/change-password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              userId: resolvedId,
+              username: resolvedId,
+              newPassword: cleanPassword,
+              userMeta: updatedUser
+            })
+          });
+          if (res && res.ok) {
+            const data = await res.json().catch(() => null);
+            if (data && data.success) {
+              savedOnServer = true;
+              if (data.user) {
+                finalUser = { ...updatedUser, ...data.user, password: cleanPassword, passwordChanged: true };
+              }
+            }
+          }
+        } catch (err) {
+          console.warn('Change password endpoint warning:', err);
+        }
+
+        if (!savedOnServer) {
+          const resPut = await fetch('/api/users/' + encodeURIComponent(resolvedId), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(updatedUser)
+          }).catch(err => {
+            console.warn('Firestore user password sync warning:', err);
+            return null;
+          });
+          if (resPut && resPut.ok) {
+            const putData = await resPut.json().catch(() => null);
+            if (putData && putData.user) {
+              finalUser = { ...updatedUser, ...putData.user, password: cleanPassword, passwordChanged: true };
+            }
+          }
+        }
+
+        const latestUsers = this.getUsers();
+        const fId = stripInvisibleChars(String(finalUser.username || finalUser.id || resolvedId));
+        const idxFinal = latestUsers.findIndex(u => u && (
+          stripInvisibleChars(String(u.id || '')) === fId ||
+          stripInvisibleChars(String(u.username || '')) === fId ||
+          stripInvisibleChars(String(u.id || '')) === resolvedId
+        ));
+        if (idxFinal >= 0) {
+          latestUsers[idxFinal] = { ...latestUsers[idxFinal], ...finalUser };
+        } else {
+          latestUsers.push(finalUser);
+        }
+        this.saveUsers(latestUsers);
+
+        try {
+          if (typeof Auth !== 'undefined' && Auth.getCurrentUser) {
+            const cur = Auth.getCurrentUser();
+            if (cur) {
+              const curId = stripInvisibleChars(String(cur.username || cur.id || cur.id_number || ''));
+              if (curId === cleanTarget || curId === resolvedId || curId === fId) {
+                Auth.setCurrentUser({ ...cur, ...finalUser });
+              }
+            }
+          }
+        } catch (e2) {}
+      } finally {
+        if (this._savingUserIds) this._savingUserIds.delete(resolvedId);
+      }
+    }
+
+    return finalUser;
+  },
+
   getAdmins() {
     const users = this.getUsers();
     return users.filter(u => u.role === 'admin');
@@ -2579,6 +3364,14 @@ ${reviewUrl}
 
   isReportSupervisorApproved(report) {
     return isReportSupervisorApproved(report);
+  },
+
+  isReportAdminApproved(report) {
+    return isReportAdminApproved(report);
+  },
+
+  isReturnedBySupervisor(report) {
+    return isReturnedBySupervisor(report);
   }
 };
 
@@ -3066,6 +3859,117 @@ function exportReportsToExcel(reports, filename = 'shalah_hours_report.csv') {
  showToast('קובץ אקסל הופק בהצלחה!', 'success');
 }
 
+function exportAdminOvertimeReportsToExcel(reports, filename = 'shalah_admin_overtime_report.csv') {
+  if (!reports || reports.length === 0) {
+    showToast('אין דוחות מאושרים בטווח שנבחר לייצוא', 'warning');
+    return false;
+  }
+
+  const escapeCsv = (val) => {
+    const str = String(val !== undefined && val !== null ? val : '').replace(/"/g, '""');
+    return `"${str}"`;
+  };
+
+  const headers = [
+    'שם המורה',
+    'תאריך דיווח שעות נוספות',
+    'שעות נוספות שדווחו ביום זה',
+    'יום בשבוע',
+    'סיבת שעות נוספות',
+    'פירוט פעילות',
+    'חודש/שנה',
+    'שם בית ספר',
+    'מנחה',
+    'תאריך אישור ממונה'
+  ];
+
+  const allUsers = (typeof API !== 'undefined' && typeof API.getUsers === 'function') ? API.getUsers() : [];
+  const resolveSupervisorName = (report) => {
+    let teacher = null;
+    if (report.teacherId && typeof API !== 'undefined' && typeof API.getUserById === 'function') {
+      teacher = API.getUserById(report.teacherId);
+    }
+    if (!teacher && report.teacherName && allUsers.length > 0) {
+      const targetName = String(report.teacherName).trim();
+      teacher = allUsers.find(u => u && u.role === 'teacher' && String(u.name || u.full_name || '').trim() === targetName) || null;
+    }
+
+    const supId = (teacher && teacher.supervisorId) || report.supervisorId || '';
+    if (supId && typeof API !== 'undefined' && typeof API.getUserById === 'function') {
+      const supUser = API.getUserById(supId);
+      if (supUser && (supUser.name || supUser.full_name)) {
+        return supUser.name || supUser.full_name;
+      }
+    }
+
+    return (teacher && teacher.supervisorName) || report.supervisorName || '';
+  };
+
+  const rows = [];
+
+  reports.forEach(r => {
+    const teacherName = r.teacherName || '';
+    const monthYear = `${String(r.month || '').padStart(2, '0')}/${r.year || ''}`;
+    const schoolName = r.schoolName || '';
+    const supervisorName = resolveSupervisorName(r);
+    const approvedAtStr = r.adminApprovedAt ? formatDateTime(r.adminApprovedAt) : '';
+    const days = Array.isArray(r.daysData) ? r.daysData : (Array.isArray(r.days) ? r.days : []);
+
+    const overtimeDays = days.filter(d => d && Number(d.overtimeHours || d.overtime_hours || 0) > 0);
+
+    if (overtimeDays.length > 0) {
+      overtimeDays.forEach(d => {
+        const dayNum = d.dayOfMonth || d.day_number || '';
+        const formattedDate = dayNum
+          ? `${String(dayNum).padStart(2, '0')}/${String(r.month || '').padStart(2, '0')}/${r.year || ''}`
+          : (d.dateStr || '');
+        const dayName = d.dayName || d.day_name_hebrew || '';
+        const otHours = Number(d.overtimeHours !== undefined ? d.overtimeHours : (d.overtime_hours || 0));
+        const otReason = d.overtimeReason || d.overtime_reason || '';
+        const desc = d.description || '';
+
+        rows.push([
+          escapeCsv(teacherName),
+          escapeCsv(formattedDate),
+          otHours,
+          escapeCsv(dayName),
+          escapeCsv(otReason),
+          escapeCsv(desc),
+          escapeCsv(monthYear),
+          escapeCsv(schoolName),
+          escapeCsv(supervisorName),
+          escapeCsv(approvedAtStr)
+        ]);
+      });
+    } else {
+      rows.push([
+        escapeCsv(teacherName),
+        escapeCsv('ללא ימי שעות נוספות'),
+        Number(r.totalOvertimeHours || 0),
+        escapeCsv('—'),
+        escapeCsv('—'),
+        escapeCsv('—'),
+        escapeCsv(monthYear),
+        escapeCsv(schoolName),
+        escapeCsv(supervisorName),
+        escapeCsv(approvedAtStr)
+      ]);
+    }
+  });
+
+  const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  showToast('דוח אקסל שעות נוספות לממונה הופק בהצלחה!', 'success');
+  return true;
+}
+
 // ==========================================================================
 // 7.1. PDF Export Utility for Approved Monthly Activity Reports
 // ==========================================================================
@@ -3075,6 +3979,33 @@ function isReportSupervisorApproved(report) {
     report.supervisorApprovedAt ||
     ['pending_admin', 'supervisor_edited', 'approved_paid'].includes(report.status)
   );
+}
+
+function isReportAdminApproved(report) {
+  if (!report) return false;
+  const st = String(report.status || '').toLowerCase();
+  return st === 'approved_paid' || st === 'approved_for_payment';
+}
+
+function isReturnedBySupervisor(report) {
+  if (!report) return false;
+  const st = String(report.status || '').toLowerCase();
+  if (st !== 'returned' && st !== 'returned_to_teacher') return false;
+  if (report.returnedByRole) {
+    return String(report.returnedByRole).toLowerCase() === 'supervisor';
+  }
+  if (Array.isArray(report.auditHistory) && report.auditHistory.length > 0) {
+    for (let i = report.auditHistory.length - 1; i >= 0; i--) {
+      const entry = report.auditHistory[i];
+      if (!entry) continue;
+      const action = String(entry.action || '');
+      const user = String(entry.user || '');
+      if (action.includes('החזרת') || action.includes('החזרה')) {
+        return user.includes('מנחה');
+      }
+    }
+  }
+  return Boolean(report.principalApprovedAt && report.supervisorRemarks);
 }
 
 function generateReportPDFHtml(report) {
@@ -3091,13 +4022,24 @@ function generateReportPDFHtml(report) {
     if (isHoliday) dayBadges += `<span class="pdf-tag tag-holiday">${holidayName || 'חג/חופשה'}</span>`;
     if (d.isFieldDay || d.is_field_day) dayBadges += `<span class="pdf-tag tag-field">יום שדה</span>`;
     
+    const isOvertimeEdited = d.supervisorEditedOvertime !== undefined
+      ? Boolean(d.supervisorEditedOvertime)
+      : (Boolean(d.supervisorEdited) && !d.supervisorEditedDescription);
+    const isDescEdited = Boolean(d.supervisorEditedDescription);
     const hasTwoOtReasons = Boolean((d.overtimeReason1 || '').trim() && (d.overtimeReason2 || '').trim());
     let otDisplay = d.overtimeHours ? `${d.overtimeHours}` : '-';
-    if (hasTwoOtReasons && !d.supervisorEdited) {
+    if (hasTwoOtReasons && !isOvertimeEdited) {
       otDisplay = `${d.overtimeHours || 0} <span style="font-size:8.5px; color:#495057; font-weight:normal;">(${d.overtimeHours1 || 0}+${d.overtimeHours2 || 0})</span>`;
     }
-    if (d.supervisorEdited && d.originalOvertime !== undefined) {
+    if (isOvertimeEdited && d.originalOvertime !== undefined) {
       otDisplay += ` <span class="pdf-edit-note">(מקורי: ${d.originalOvertime})</span>`;
+    }
+
+    const escPdf = (s) => String(s === undefined || s === null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    let descDisplay = escPdf(d.description || '-');
+    if (isDescEdited && d.originalDescription !== undefined) {
+      descDisplay += ` <span class="pdf-edit-note">(מקורי: ${escPdf(d.originalDescription || 'ריק')})</span>`;
     }
     
     rowsHtml += `
@@ -3110,7 +4052,7 @@ function generateReportPDFHtml(report) {
         <td class="col-num col-ot"><strong>${otDisplay}</strong></td>
         <td>${d.overtimeReason || '-'}</td>
         <td>${d.gradeClass || '-'}</td>
-        <td class="col-desc">${d.description || '-'}</td>
+        <td class="col-desc">${descDisplay}</td>
       </tr>
     `;
   });
@@ -3696,8 +4638,12 @@ window.showToast = showToast;
 window.formatDateTime = formatDateTime;
 window.formatMonthYear = formatMonthYear;
 window.exportReportsToExcel = exportReportsToExcel;
+window.exportAdminOvertimeReportsToExcel = exportAdminOvertimeReportsToExcel;
+API.exportAdminOvertimeReportsToExcel = exportAdminOvertimeReportsToExcel;
 window.exportReportToPDF = exportReportToPDF;
 window.isReportSupervisorApproved = isReportSupervisorApproved;
+window.isReportAdminApproved = isReportAdminApproved;
+window.isReturnedBySupervisor = isReturnedBySupervisor;
 window.generateReportPDFHtml = generateReportPDFHtml;
 window.ABSENCE_REASONS = ABSENCE_REASONS;
 window.OVERTIME_REASONS = OVERTIME_REASONS;

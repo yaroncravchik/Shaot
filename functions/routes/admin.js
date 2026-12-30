@@ -201,6 +201,117 @@ router.get('/reports/:id', (req, res) => {
 });
 
 /**
+ * POST /api/admin/reports/bulk-approve-payment
+ * Bulk final approval for payment - triggers RSA 2048-bit digital signing for each eligible report
+ */
+router.post('/reports/bulk-approve-payment', (req, res) => {
+  try {
+    const { report_ids, admin_user_id, admin_name, admin_notes } = req.body || {};
+
+    if (!Array.isArray(report_ids) || report_ids.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'יש לבחור לפחות דוח אחד לאישור.'
+      });
+    }
+
+    const uniqueIds = Array.from(new Set(report_ids.map(id => String(id || '').trim()).filter(Boolean)));
+    const approved = [];
+    const skipped = [];
+    const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
+    const signerName = admin_name || 'רונן - ממונה מחוז מרכז';
+
+    for (const id of uniqueIds) {
+      const report = db.prepare(`
+        SELECT r.*, u.full_name, u.id_number, u.school_code, u.district
+        FROM reports r
+        JOIN users u ON r.user_id = u.id
+        WHERE r.id = ?
+      `).get(id);
+
+      if (!report) {
+        skipped.push({ id, reason: 'דוח לא נמצא.' });
+        continue;
+      }
+
+      if (String(report.status || '').toLowerCase() === 'draft') {
+        skipped.push({ id, reason: 'לא ניתן לאשר דוח שנמצא במצב טיוטה.' });
+        continue;
+      }
+
+      if (report.status === 'approved_for_payment') {
+        skipped.push({ id, reason: 'הדוח כבר אושר לתשלום.' });
+        continue;
+      }
+
+      if (report.status !== 'supervisor_approved') {
+        skipped.push({ id, reason: 'ניתן לאשר לתשלום רק דוחות שאושרו על ידי המנחה המחוזי.' });
+        continue;
+      }
+
+      const days = db.prepare('SELECT * FROM report_days WHERE report_id = ? ORDER BY day_number ASC').all(id);
+      const signResult = signReport(report, days, 'admin', signerName);
+
+      db.prepare(`
+        UPDATE reports
+        SET
+          status = ?,
+          admin_notes = ?,
+          digital_signature_id = ?,
+          signature_hash = ?,
+          signature_data = ?,
+          signed_by_role = 'admin',
+          signed_at = ?,
+          updated_at = ?
+        WHERE id = ?
+      `).run(
+        'approved_for_payment',
+        admin_notes ? admin_notes.trim() : report.admin_notes,
+        signResult.signatureId,
+        signResult.signatureHash,
+        signResult.signatureData,
+        signResult.signedAt,
+        now,
+        id
+      );
+
+      db.prepare(`
+        INSERT INTO audit_logs (id, report_id, action, performed_by_user_id, performed_by_name, details, timestamp)
+        VALUES (?, ?, 'admin_approved_payment', ?, ?, ?, ?)
+      `).run(
+        `aud_${crypto.randomUUID()}`,
+        id,
+        admin_user_id || null,
+        signerName,
+        `אישור מרוכז סופי לתשלום שכר וחתימה דיגיטלית RSA (מזהה: ${signResult.signatureId})`,
+        now
+      );
+
+      approved.push({
+        id,
+        signatureId: signResult.signatureId,
+        signatureHash: signResult.signatureHash,
+        signedAt: signResult.signedAt
+      });
+    }
+
+    return res.json({
+      success: true,
+      approvedCount: approved.length,
+      skippedCount: skipped.length,
+      approved,
+      skipped,
+      message: approved.length > 0
+        ? `אושרו בהצלחה ${approved.length} דוחות לתשלום שכר ונחתמו בחתימה דיגיטלית מאובטחת.`
+        : 'לא נמצאו דוחות תקינים לאישור.'
+    });
+  } catch (err) {
+    console.error('Admin bulk approve payment error:', err);
+    return res.status(500).json({ success: false, error: 'שגיאה באישור המרוכז לתשלום.' });
+  }
+});
+
+/**
  * POST /api/admin/reports/:id/approve-payment
  * Final approval for payment - triggers RSA 2048-bit digital signing!
  */
@@ -218,6 +329,13 @@ router.post('/reports/:id/approve-payment', (req, res) => {
 
     if (!report) {
       return res.status(404).json({ success: false, error: 'דוח לא נמצא.' });
+    }
+
+    if (String(report.status || '').toLowerCase() === 'draft') {
+      return res.status(400).json({
+        success: false,
+        error: 'לא ניתן לאשר דוח שנמצא במצב טיוטה. הדוח חייב להישלח על ידי המורה תחילה.'
+      });
     }
 
     if (report.status !== 'supervisor_approved' && report.status !== 'approved_for_payment') {
@@ -820,6 +938,7 @@ router.put('/users/:id', async (req, res) => {
       await FirestoreDB.saveUser({
         id: (user.id_number || id),
         id_number: user.id_number || id,
+        role: user.role,
         name: newFullName,
         full_name: newFullName,
         phone: newPhone,

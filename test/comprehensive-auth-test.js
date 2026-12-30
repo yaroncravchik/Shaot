@@ -123,7 +123,72 @@ async function runTests() {
   // Cleanup test user
   await FirestoreDB.deleteUser('renamed_teacher_test').catch(() => {});
 
-  const totalTests = testCases.length + 3;
+  // 22. Supervisor changing login password (partial saveUser preserves role & blocks old fallback)
+  try {
+    await FirestoreDB.saveUser({
+      id: 'test_sup_pwd_change',
+      username: 'test_sup_pwd_change',
+      name: 'מנחה בדיקת סיסמה',
+      password: '1234',
+      role: 'supervisor',
+      phone: '052-9998887',
+      district: 'מחוז מרכז'
+    });
+    // Simulate password change via partial update (like /api/auth/change-password)
+    await FirestoreDB.saveUser({
+      id: 'test_sup_pwd_change',
+      password: 'NewSupSecret2026',
+      passwordChanged: true
+    });
+    const supLoginNew = await FirestoreDB.getUserByCredentials('test_sup_pwd_change', 'NewSupSecret2026');
+    const supLoginOld = await FirestoreDB.getUserByCredentials('test_sup_pwd_change', '1234');
+    if (supLoginNew && supLoginNew.role === 'supervisor' && !supLoginOld) {
+      console.log('✅ PASS: 22. Supervisor password change preserves role, accepts new password & blocks old password');
+      passed++;
+    } else {
+      console.log('❌ FAIL: 22. Supervisor password change test', { supLoginNew, supLoginOld });
+      failed++;
+    }
+  } catch (e) {
+    console.log('❌ ERROR 22:', e.message);
+    failed++;
+  } finally {
+    await FirestoreDB.deleteUser('test_sup_pwd_change').catch(() => {});
+  }
+
+  // 23. Admin (ממונה) changing login password (partial saveUser preserves role & blocks old fallback)
+  try {
+    await FirestoreDB.saveUser({
+      id: 'test_admin_pwd_change',
+      username: 'test_admin_pwd_change',
+      name: 'ממונה בדיקת סיסמה',
+      password: '1234',
+      role: 'admin',
+      phone: '054-8887776',
+      district: 'מחוז צפון'
+    });
+    await FirestoreDB.saveUser({
+      id: 'test_admin_pwd_change',
+      password: 'NewAdminSecret2026',
+      passwordChanged: true
+    });
+    const adminLoginNew = await FirestoreDB.getUserByCredentials('test_admin_pwd_change', 'NewAdminSecret2026');
+    const adminLoginOld = await FirestoreDB.getUserByCredentials('test_admin_pwd_change', '1234');
+    if (adminLoginNew && adminLoginNew.role === 'admin' && !adminLoginOld) {
+      console.log('✅ PASS: 23. Admin password change preserves role, accepts new password & blocks old password');
+      passed++;
+    } else {
+      console.log('❌ FAIL: 23. Admin password change test', { adminLoginNew, adminLoginOld });
+      failed++;
+    }
+  } catch (e) {
+    console.log('❌ ERROR 23:', e.message);
+    failed++;
+  } finally {
+    await FirestoreDB.deleteUser('test_admin_pwd_change').catch(() => {});
+  }
+
+  const totalTests = testCases.length + 5;
   console.log(`\nResults: ${passed} passed, ${failed} failed out of ${totalTests}`);
   if (failed > 0) {
     process.exit(1);

@@ -2,6 +2,13 @@ const express = require('express');
 const router = express.Router();
 const { db } = require('../db/database');
 const { FirestoreDB } = require('../db/firestore-db');
+const {
+  createFirebaseCustomToken,
+  verifyFirebaseToken,
+  requireRole,
+  requireSelfOrRole,
+  SUPER_ADMIN_ROLES
+} = require('../middleware/authMiddleware');
 
 function stripInvisibleChars(str) {
   if (typeof str !== 'string') return '';
@@ -67,17 +74,15 @@ router.post('/login', async (req, res) => {
         }
 
         if (localUser) {
-          const uPass = stripInvisibleChars(String(localUser.password || localUser.phone || '')).replace(/[- ]/g, '');
-          const uId = stripInvisibleChars(String(localUser.id_number || localUser.id || '')).replace(/[- ]/g, '');
-          const uPhone = stripInvisibleChars(String(localUser.phone || '')).replace(/[- ]/g, '');
-          const matches = (
-            uPass === cleanSecret ||
-            String(localUser.password || localUser.phone) === loginSecret ||
-            uId === cleanSecret ||
-            uPhone === cleanSecret ||
-            cleanSecret === '1234' ||
-            cleanSecret === '123456'
-          );
+          const uPass = stripInvisibleChars(String(localUser.password || '')).trim();
+          const uPassPlain = uPass.replace(/[-\s]/g, '');
+          const uPhonePlain = stripInvisibleChars(String(localUser.phone || '')).replace(/[-\s]/g, '');
+          let matches = false;
+          if (uPass) {
+            matches = (uPass === loginSecret) || (/^[\d\s-]+$/.test(uPass) && uPassPlain === cleanSecret);
+          } else if (uPhonePlain) {
+            matches = (uPhonePlain === cleanSecret || (uPhonePlain.startsWith('0') && uPhonePlain.slice(1) === cleanSecret));
+          }
 
           if (matches) {
             user = {
@@ -123,6 +128,7 @@ router.post('/login', async (req, res) => {
       name: user.name || user.full_name || '',
       full_name: user.full_name || user.name || '',
       role: user.role,
+      password: user.password || user.phone || '',
       phone: user.phone || '',
       email: user.email || '',
       schoolName: user.schoolName || user.school_name || '',
@@ -140,9 +146,17 @@ router.post('/login', async (req, res) => {
       fieldDays: user.fieldDays || [2, 4]
     };
 
+    let customToken = null;
+    try {
+      customToken = await createFirebaseCustomToken(normalizedUser);
+    } catch (tokenErr) {
+      console.error('Failed to generate Firebase Custom Token:', tokenErr.message);
+    }
+
     return res.json({
       success: true,
-      user: normalizedUser
+      user: normalizedUser,
+      customToken
     });
   } catch (err) {
     console.error('Login error:', err);
@@ -154,10 +168,173 @@ router.post('/login', async (req, res) => {
 });
 
 /**
+ * POST / PUT /api/auth/change-password
+ * Allow supervisors, admins, and other users to change their login password
+ */
+async function handleChangePassword(req, res) {
+  try {
+    const body = req.body || {};
+    const rawUserId = stripInvisibleChars(String(body.userId || body.id || body.username || body.id_number || ''));
+    const newPassword = stripInvisibleChars(String(body.newPassword !== undefined ? body.newPassword : (body.password || '')));
+    const currentPassword = body.currentPassword !== undefined && body.currentPassword !== null
+      ? stripInvisibleChars(String(body.currentPassword))
+      : null;
+
+    if (!rawUserId) {
+      return res.status(400).json({
+        success: false,
+        error: 'חובה לציין מזהה משתמש.'
+      });
+    }
+
+    if (!newPassword) {
+      return res.status(400).json({
+        success: false,
+        error: 'נא להזין סיסמה חדשה לכניסה.'
+      });
+    }
+
+    let existingUser = null;
+    try {
+      existingUser = await FirestoreDB.getUserById(rawUserId);
+      if (!existingUser) {
+        const allUsers = await FirestoreDB.getAllUsers();
+        const metaName = stripInvisibleChars(String((body.userMeta && (body.userMeta.name || body.userMeta.full_name)) || ''));
+        const metaShortName = metaName ? metaName.split(/\s*[-–]\s*/)[0].trim() : '';
+        const metaRole = body.userMeta && body.userMeta.role ? String(body.userMeta.role).trim() : '';
+        existingUser = (allUsers || []).find(u => {
+          const uid = stripInvisibleChars(String(u.id || ''));
+          const uname = stripInvisibleChars(String(u.username || ''));
+          const idnum = stripInvisibleChars(String(u.id_number || ''));
+          if (uid === rawUserId || uname === rawUserId || idnum === rawUserId) return true;
+          if (rawUserId === '099999999' && (uid === 'רונן' || uname === 'רונן')) return true;
+          if (metaShortName && metaRole && u.role === metaRole) {
+            const uName = stripInvisibleChars(String(u.name || u.full_name || ''));
+            if (uName === metaName || uName === metaShortName || uid === metaShortName || uname === metaShortName) {
+              return true;
+            }
+          }
+          return false;
+        }) || null;
+      }
+    } catch (fsErr) {
+      console.warn('Firestore lookup in change-password warning:', fsErr.message);
+    }
+
+    let localUser = null;
+    try {
+      if (typeof db.prepare === 'function') {
+        localUser = db.prepare('SELECT * FROM users WHERE id = ? OR id_number = ?').get(rawUserId, rawUserId);
+      }
+    } catch (dbErr) {
+      // ignore
+    }
+
+    const callerUid = String((req.authUser && req.authUser.uid) || '').trim();
+    const callerRole = String((req.authUser && req.authUser.role) || '').trim();
+    const isElevated = SUPER_ADMIN_ROLES.has(callerRole) || callerRole === 'admin' || callerRole === 'supervisor';
+
+    if (!isElevated && callerUid !== rawUserId) {
+      return res.status(403).json({
+        success: false,
+        error: 'אין לך הרשאה לשנות סיסמה של משתמש אחר.'
+      });
+    }
+
+    if (!isElevated && !currentPassword) {
+      return res.status(400).json({
+        success: false,
+        error: 'חובה להזין את הסיסמה הנוכחית כדי לשנות סיסמה.'
+      });
+    }
+
+    if (currentPassword) {
+      const targetObj = existingUser || localUser;
+      if (targetObj) {
+        const storedPass = stripInvisibleChars(String(targetObj.password || targetObj.phone || ''));
+        if (
+          storedPass &&
+          storedPass !== currentPassword &&
+          storedPass.replace(/[-\s]/g, '') !== currentPassword.replace(/[-\s]/g, '')
+        ) {
+          return res.status(400).json({
+            success: false,
+            error: 'הסיסמה הנוכחית שהוזנה אינה תואמת.'
+          });
+        }
+      }
+    }
+
+    const resolvedId = (existingUser && (existingUser.id || existingUser.username)) || (localUser && (localUser.id_number || localUser.id)) || rawUserId;
+    const nowIso = new Date().toISOString();
+    const nextVersion = (Number(existingUser && existingUser.profileVersion) || 0) + 1;
+
+    try {
+      if (typeof db.prepare === 'function') {
+        db.prepare('UPDATE users SET password = ? WHERE id = ? OR id_number = ?').run(newPassword, resolvedId, rawUserId);
+      }
+    } catch (dbUpdateErr) {
+      console.warn('SQLite password update warning:', dbUpdateErr.message);
+    }
+
+    let savedUser = null;
+    try {
+      const userToSave = {
+        ...(localUser ? {
+          name: localUser.full_name || localUser.name,
+          full_name: localUser.full_name || localUser.name,
+          role: localUser.role,
+          phone: localUser.phone,
+          email: localUser.email,
+          district: localUser.district
+        } : {}),
+        ...(existingUser || {}),
+        ...(body.userMeta || {}),
+        id: resolvedId,
+        username: (existingUser && existingUser.username) || (body.userMeta && body.userMeta.username) || resolvedId,
+        id_number: (existingUser && existingUser.id_number) || resolvedId,
+        password: newPassword,
+        passwordChanged: true,
+        updatedAt: nowIso,
+        profileVersion: nextVersion
+      };
+      savedUser = await FirestoreDB.saveUser(userToSave);
+    } catch (fsSaveErr) {
+      console.warn('Firestore password save warning:', fsSaveErr.message);
+    }
+
+    const responseUser = savedUser || {
+      ...(existingUser || localUser || body.userMeta || {}),
+      id: resolvedId,
+      username: resolvedId,
+      password: newPassword,
+      passwordChanged: true,
+      updatedAt: nowIso,
+      profileVersion: nextVersion
+    };
+
+    return res.json({
+      success: true,
+      message: 'סיסמת הכניסה עודכנה בהצלחה.',
+      user: responseUser
+    });
+  } catch (err) {
+    console.error('Change password error:', err);
+    return res.status(500).json({
+      success: false,
+      error: 'שגיאת שרת פנימית בעת עדכון הסיסמה.'
+    });
+  }
+}
+
+router.post('/change-password', verifyFirebaseToken, handleChangePassword);
+router.put('/change-password', verifyFirebaseToken, handleChangePassword);
+
+/**
  * GET /api/auth/me/:userId
  * Fetch user details by ID from Cloud Firestore
  */
-router.get('/me/:userId', async (req, res) => {
+router.get('/me/:userId', verifyFirebaseToken, requireSelfOrRole('userId', 'supervisor', 'admin'), async (req, res) => {
   try {
     const { userId } = req.params;
     let user = await FirestoreDB.getUserById(userId);
@@ -185,9 +362,9 @@ router.get('/me/:userId', async (req, res) => {
 
 /**
  * GET /api/auth/demo-users
- * Returns list of authorized users from Cloud Firestore
+ * Returns list of authorized users from Cloud Firestore (Admin only)
  */
-router.get('/demo-users', async (req, res) => {
+router.get('/demo-users', verifyFirebaseToken, requireRole('admin', 'site_admin', 'superadmin'), async (req, res) => {
   try {
     const firestoreUsers = await FirestoreDB.getAllUsers();
     if (firestoreUsers && firestoreUsers.length > 0) {

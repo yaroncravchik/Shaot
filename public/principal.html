@@ -7,8 +7,8 @@
  <link rel="preconnect" href="https://fonts.googleapis.com">
  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
  <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@300;400;500;600;700&display=swap" rel="stylesheet">
- <link rel="stylesheet" href="css/style.css?v=1794500000000">
- <link rel="stylesheet" href="css/components.css?v=1794500000000">
+ <link rel="stylesheet" href="css/style.css?v=1796000000000">
+ <link rel="stylesheet" href="css/components.css?v=1796000000000">
  <style>
  .principal-review-header {
  background: linear-gradient(135deg, #0c3058 0%, #1e40af 100%);
@@ -150,18 +150,18 @@
  </div>
  <div class="card-body" style="padding:0;">
  <div class="table-responsive" style="margin:0;">
- <table class="gov-table" id="p-report-table">
+ <table class="gov-table table-compact" id="p-report-table">
  <thead>
  <tr>
- <th style="width:50px; text-align:center;">יום</th>
- <th style="width:120px;">יום בשבוע ומועדי חופשה</th>
- <th style="width:110px; text-align:center;">שעות קבועות</th>
- <th style="width:100px; text-align:center;">שעות היעדרות</th>
- <th style="width:130px;">סיבת היעדרות</th>
- <th style="width:100px; text-align:center;">שעות נוספות</th>
- <th style="width:150px;">סיבת שעות נוספות</th>
- <th style="width:110px;">שכבה/כיתה</th>
- <th>פירוט הפעילות</th>
+ <th style="width:5%; text-align:center;">יום</th>
+ <th style="width:14%;">יום בשבוע ומועדי חופשה</th>
+ <th style="width:8%; text-align:center;">שעות קבועות</th>
+ <th style="width:8%; text-align:center;">שעות היעדרות</th>
+ <th style="width:12%;">סיבת היעדרות</th>
+ <th style="width:9%; text-align:center;">שעות נוספות</th>
+ <th style="width:15%;">סיבת שעות נוספות</th>
+ <th style="width:9%;">שכבה/כיתה</th>
+ <th style="width:20%;">פירוט הפעילות</th>
  </tr>
  </thead>
  <tbody id="p-report-tbody">
@@ -258,8 +258,11 @@
   <!-- Universal Footer Mount -->
   <div id="gov-footer-mount"></div>
 
-  <script src="js/api.js?v=1794500000000"></script>
-  <script src="js/auth.js?v=1794500000000"></script>
-  <script src="js/principal.js?v=1794500000000"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="js/firebase-auth-client.js?v=1802000000000"></script>
+  <script src="js/api.js?v=1801000000000"></script>
+  <script src="js/auth.js?v=1801000000000"></script>
+  <script src="js/principal.js?v=1801000000000"></script>
 </body>
 </html>

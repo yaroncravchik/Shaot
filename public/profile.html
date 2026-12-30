@@ -7,8 +7,8 @@
  <link rel="preconnect" href="https://fonts.googleapis.com">
  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
  <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@300;400;500;600;700&display=swap" rel="stylesheet">
- <link rel="stylesheet" href="css/style.css?v=1791755000000">
- <link rel="stylesheet" href="css/components.css?v=1791755000000">
+ <link rel="stylesheet" href="css/style.css?v=1796000000000">
+ <link rel="stylesheet" href="css/components.css?v=1796000000000">
 </head>
 <body>
 
@@ -57,7 +57,7 @@
  </div>
  </div>
 
- <form id="profile-form">
+ <form id="profile-form" action="javascript:void(0);" onsubmit="if (window.handleProfileFormSubmit) return window.handleProfileFormSubmit(event); return false;">
  <div class="grid grid-12">
  <!-- 1. Personal & School Details Card -->
  <div class="col-span-12">
@@ -128,17 +128,15 @@
  <div class="form-group">
  <label class="form-label" for="prof-address">
  <span>כתובת מגורים</span>
- <span class="required">*</span>
  </label>
- <input type="text" id="prof-address" class="form-control" placeholder="עיר, רחוב ומספר בית" required>
+ <input type="text" id="prof-address" class="form-control" placeholder="עיר, רחוב ומספר בית">
  </div>
 
  <div class="form-group">
  <label class="form-label" for="prof-school-code">
  <span>סמל מוסד</span>
- <span class="required">*</span>
  </label>
- <input type="text" id="prof-school-code" class="form-control" required placeholder="סמל מוסד 6 ספרות">
+ <input type="text" id="prof-school-code" class="form-control" placeholder="סמל מוסד 6 ספרות">
  </div>
 
  <div class="form-group">
@@ -146,15 +144,14 @@
  <span>שם בית הספר</span>
  <span class="required">*</span>
  </label>
- <input type="text" id="prof-school-name" class="form-control" required placeholder="לדוגמה: תיכון מקיף רבין">
+ <input type="text" id="prof-school-name" class="form-control" placeholder="לדוגמה: תיכון מקיף רבין">
  </div>
 
  <div class="form-group">
  <label class="form-label" for="prof-municipality">
  <span>רשות מקומית</span>
- <span class="required">*</span>
  </label>
- <input type="text" id="prof-municipality" class="form-control" required placeholder="לדוגמה: כפר סבא">
+ <input type="text" id="prof-municipality" class="form-control" placeholder="לדוגמה: כפר סבא">
  </div>
 
  <div class="form-group">
@@ -162,7 +159,7 @@
  <span>מחוז</span>
  <span class="required">*</span>
  </label>
- <select id="prof-district" class="form-select" required>
+ <select id="prof-district" class="form-select">
  <option value="">-- בחר מחוז --</option>
  <option value="מרכז">מחוז מרכז</option>
  <option value="תל אביב">מחוז תל אביב</option>
@@ -180,7 +177,7 @@
  <span>מנחה מחוזי משויך</span>
  <span class="required">*</span>
  </label>
- <select id="prof-supervisor" class="form-select" required>
+ <select id="prof-supervisor" class="form-select">
                 <option value="">-- בחר מנחה מחוזי --</option>
               </select>
  </div>
@@ -188,9 +185,8 @@
  <div class="form-group">
  <label class="form-label" for="prof-principal-name">
  <span>שם מנהל/ת בית הספר</span>
- <span class="required">*</span>
  </label>
- <input type="text" id="prof-principal-name" class="form-control" required placeholder="שם המנהל/ת">
+ <input type="text" id="prof-principal-name" class="form-control" placeholder="שם המנהל/ת">
  </div>
  </div>
  </div>
@@ -216,17 +212,17 @@
  <table class="gov-table">
  <thead>
  <tr>
- <th style="width:120px;">יום בשבוע</th>
- <th style="width:180px;">שעות הוראה קבועות</th>
- <th style="width:200px;">יום שדה קבוע בשבוע</th>
- <th>הערות / פירוט כיתות קבוע</th>
+ <th style="width:16%;">יום בשבוע</th>
+ <th style="width:20%;">שעות הוראה קבועות</th>
+ <th style="width:24%;">יום שדה קבוע בשבוע</th>
+ <th style="width:40%;">הערות / פירוט כיתות קבוע</th>
  </tr>
  </thead>
  <tbody>
                   <tr>
                     <td><strong>יום ראשון</strong></td>
                     <td>
-                      <input type="number" id="sched-sun" class="form-control cell-input" min="0" max="12" step="0.5" value="6" required>
+                      <input type="number" id="sched-sun" class="form-control cell-input" min="0" max="24" step="any" value="6">
                     </td>
                     <td>
                       <label class="form-check" style="margin:0; justify-content:center;">
@@ -241,7 +237,7 @@
                   <tr>
                     <td><strong>יום שני</strong></td>
                     <td>
-                      <input type="number" id="sched-mon" class="form-control cell-input" min="0" max="12" step="0.5" value="6" required>
+                      <input type="number" id="sched-mon" class="form-control cell-input" min="0" max="24" step="any" value="6">
                     </td>
                     <td>
                       <label class="form-check" style="margin:0; justify-content:center;">
@@ -256,7 +252,7 @@
                   <tr>
                     <td><strong>יום שלישי</strong></td>
                     <td>
-                      <input type="number" id="sched-tue" class="form-control cell-input" min="0" max="12" step="0.5" value="8" required>
+                      <input type="number" id="sched-tue" class="form-control cell-input" min="0" max="24" step="any" value="8">
                     </td>
                     <td>
                       <label class="form-check" style="margin:0; justify-content:center;">
@@ -271,7 +267,7 @@
                   <tr>
                     <td><strong>יום רביעי</strong></td>
                     <td>
-                      <input type="number" id="sched-wed" class="form-control cell-input" min="0" max="12" step="0.5" value="6" required>
+                      <input type="number" id="sched-wed" class="form-control cell-input" min="0" max="24" step="any" value="6">
                     </td>
                     <td>
                       <label class="form-check" style="margin:0; justify-content:center;">
@@ -286,7 +282,7 @@
                   <tr>
                     <td><strong>יום חמישי</strong></td>
                     <td>
-                      <input type="number" id="sched-thu" class="form-control cell-input" min="0" max="12" step="0.5" value="8" required>
+                      <input type="number" id="sched-thu" class="form-control cell-input" min="0" max="24" step="any" value="8">
                     </td>
                     <td>
                       <label class="form-check" style="margin:0; justify-content:center;">
@@ -301,7 +297,7 @@
                   <tr>
                     <td><strong>יום שישי</strong></td>
                     <td>
-                      <input type="number" id="sched-fri" class="form-control cell-input" min="0" max="12" step="0.5" value="0" required>
+                      <input type="number" id="sched-fri" class="form-control cell-input" min="0" max="24" step="any" value="0">
                     </td>
                     <td>
                       <label class="form-check" style="margin:0; justify-content:center;">
@@ -355,7 +351,7 @@
   </div>
   <div class="card-footer" style="justify-content: flex-end;">
     <a href="teacher.html" class="btn btn-secondary">ביטול</a>
-    <button type="submit" id="save-profile-btn" class="btn btn-primary btn-lg">
+    <button type="submit" id="save-profile-btn" class="btn btn-primary btn-lg" onclick="if (window.handleProfileFormSubmit) return window.handleProfileFormSubmit(event);">
       <span>שמירת פרופיל ומערכת שעות</span>
       <span></span>
     </button>
@@ -369,8 +365,11 @@
  <!-- Universal Footer Mount -->
  <div id="gov-footer-mount"></div>
 
-  <script src="js/api.js?v=1792200000000"></script>
-  <script src="js/auth.js?v=1792200000000"></script>
-  <script src="js/profile.js?v=1792200000000"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="js/firebase-auth-client.js?v=1802000000000"></script>
+  <script src="js/api.js?v=1796000000000"></script>
+  <script src="js/auth.js?v=1796000000000"></script>
+  <script src="js/profile.js?v=1796000000000"></script>
 </body>
 </html>
